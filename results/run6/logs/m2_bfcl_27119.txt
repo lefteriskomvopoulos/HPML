@@ -1,0 +1,60 @@
+kv=fp8_e5m2  category=multi_turn_base  threads=16  VLLM_ATTENTION_BACKEND=TRITON_ATTN
+[1;36m(EngineCore_DP0 pid=6785)[0;0m INFO 11-09 18:58:49 [core.py:77] Initializing a V1 LLM engine (v0.11.0) with config: model='Qwen/Qwen3-8B', speculative_config=None, tokenizer='Qwen/Qwen3-8B', skip_tokenizer_init=False, tokenizer_mode=auto, revision=None, tokenizer_revision=None, trust_remote_code=False, dtype=torch.bfloat16, max_seq_len=40960, download_dir=None, load_format=auto, tensor_parallel_size=1, pipeline_parallel_size=1, data_parallel_size=1, disable_custom_all_reduce=False, quantization=None, enforce_eager=False, kv_cache_dtype=fp8_e5m2, device_config=cuda, structured_outputs_config=StructuredOutputsConfig(backend='auto', disable_fallback=False, disable_any_whitespace=False, disable_additional_properties=False, reasoning_parser=''), observability_config=ObservabilityConfig(show_hidden_metrics_for_version=None, otlp_traces_endpoint=None, collect_detailed_traces=None), seed=0, served_model_name=Qwen/Qwen3-8B, enable_prefix_caching=True, chunked_prefill_enabled=True, pooler_config=None, compilation_config={"level":3,"debug_dump_path":"","cache_dir":"","backend":"","custom_ops":[],"splitting_ops":["vllm.unified_attention","vllm.unified_attention_with_output","vllm.mamba_mixer2","vllm.mamba_mixer","vllm.short_conv","vllm.linear_attention","vllm.plamo2_mamba_mixer","vllm.gdn_attention","vllm.sparse_attn_indexer"],"use_inductor":true,"compile_sizes":[],"inductor_compile_config":{"enable_auto_functionalized_v2":false},"inductor_passes":{},"cudagraph_mode":[2,1],"use_cudagraph":true,"cudagraph_num_of_warmups":1,"cudagraph_capture_sizes":[512,504,496,488,480,472,464,456,448,440,432,424,416,408,400,392,384,376,368,360,352,344,336,328,320,312,304,296,288,280,272,264,256,248,240,232,224,216,208,200,192,184,176,168,160,152,144,136,128,120,112,104,96,88,80,72,64,56,48,40,32,24,16,8,4,2,1],"cudagraph_copy_inputs":false,"full_cuda_graph":false,"use_inductor_graph_partition":false,"pass_config":{},"max_capture_size":512,"local_cache_dir":null}
+[1;36m(EngineCore_DP0 pid=6785)[0;0m INFO 11-09 18:58:55 [cuda.py:322] Using Triton backend on V1 engine.
+[1;36m(EngineCore_DP0 pid=6785)[0;0m INFO 11-09 19:01:18 [backends.py:548] Using cache directory: /home/ek4538/.cache/vllm/torch_compile_cache/8ffe192341/rank_0_0/backbone for vLLM's torch.compile
+[1;36m(EngineCore_DP0 pid=6785)[0;0m INFO 11-09 19:01:18 [backends.py:559] Dynamo bytecode transform time: 20.82 s
+[1;36m(EngineCore_DP0 pid=6785)[0;0m INFO 11-09 19:01:28 [backends.py:197] Cache the graph for dynamic shape for later use
+[1;36m(EngineCore_DP0 pid=6785)[0;0m INFO 11-09 19:02:02 [backends.py:218] Compiling a graph for dynamic shape takes 44.28 s
+[1;36m(EngineCore_DP0 pid=6785)[0;0m INFO 11-09 19:02:16 [kv_cache_utils.py:1087] GPU KV cache size: 274,544 tokens
+[1;36m(EngineCore_DP0 pid=6785)[0;0m INFO 11-09 19:02:16 [kv_cache_utils.py:1091] Maximum concurrency for 40,960 tokens per request: 6.70x
+Traceback (most recent call last):
+  File "/home/ek4538/envs/bfcl/bin/bfcl", line 4, in <module>
+    from bfcl_eval.__main__ import cli
+  File "/home/ek4538/envs/bfcl/lib/python3.12/site-packages/bfcl_eval/__main__.py", line 9, in <module>
+    from bfcl_eval._llm_response_generation import main as generation_main
+  File "/home/ek4538/envs/bfcl/lib/python3.12/site-packages/bfcl_eval/_llm_response_generation.py", line 20, in <module>
+    from bfcl_eval.constants.model_config import MODEL_CONFIG_MAPPING
+  File "/home/ek4538/envs/bfcl/lib/python3.12/site-packages/bfcl_eval/constants/model_config.py", line 27, in <module>
+    from bfcl_eval.model_handler.api_inference.qwen import (
+  File "/home/ek4538/envs/bfcl/lib/python3.12/site-packages/bfcl_eval/model_handler/api_inference/qwen.py", line 8, in <module>
+    from qwen_agent.llm import get_chat_model
+  File "/home/ek4538/envs/bfcl/lib/python3.12/site-packages/qwen_agent/__init__.py", line 16, in <module>
+    from .agent import Agent
+  File "/home/ek4538/envs/bfcl/lib/python3.12/site-packages/qwen_agent/agent.py", line 21, in <module>
+    from qwen_agent.llm import get_chat_model
+  File "/home/ek4538/envs/bfcl/lib/python3.12/site-packages/qwen_agent/llm/__init__.py", line 18, in <module>
+    from .azure import TextChatAtAzure
+  File "/home/ek4538/envs/bfcl/lib/python3.12/site-packages/qwen_agent/llm/azure.py", line 20, in <module>
+    from qwen_agent.llm.base import register_llm
+  File "/home/ek4538/envs/bfcl/lib/python3.12/site-packages/qwen_agent/llm/base.py", line 29, in <module>
+    from qwen_agent.utils.utils import (extract_text_from_message, format_as_multimodal_message, format_as_text_message,
+  File "/home/ek4538/envs/bfcl/lib/python3.12/site-packages/qwen_agent/utils/utils.py", line 34, in <module>
+    import soundfile as sf
+ModuleNotFoundError: No module named 'soundfile'
+!! generate stopped (exit 1) after 20s: time limit or error, see above
+generate wall time: 20s
+Traceback (most recent call last):
+  File "/home/ek4538/envs/bfcl/bin/bfcl", line 4, in <module>
+    from bfcl_eval.__main__ import cli
+  File "/home/ek4538/envs/bfcl/lib/python3.12/site-packages/bfcl_eval/__main__.py", line 9, in <module>
+    from bfcl_eval._llm_response_generation import main as generation_main
+  File "/home/ek4538/envs/bfcl/lib/python3.12/site-packages/bfcl_eval/_llm_response_generation.py", line 20, in <module>
+    from bfcl_eval.constants.model_config import MODEL_CONFIG_MAPPING
+  File "/home/ek4538/envs/bfcl/lib/python3.12/site-packages/bfcl_eval/constants/model_config.py", line 27, in <module>
+    from bfcl_eval.model_handler.api_inference.qwen import (
+  File "/home/ek4538/envs/bfcl/lib/python3.12/site-packages/bfcl_eval/model_handler/api_inference/qwen.py", line 8, in <module>
+    from qwen_agent.llm import get_chat_model
+  File "/home/ek4538/envs/bfcl/lib/python3.12/site-packages/qwen_agent/__init__.py", line 16, in <module>
+    from .agent import Agent
+  File "/home/ek4538/envs/bfcl/lib/python3.12/site-packages/qwen_agent/agent.py", line 21, in <module>
+    from qwen_agent.llm import get_chat_model
+  File "/home/ek4538/envs/bfcl/lib/python3.12/site-packages/qwen_agent/llm/__init__.py", line 18, in <module>
+    from .azure import TextChatAtAzure
+  File "/home/ek4538/envs/bfcl/lib/python3.12/site-packages/qwen_agent/llm/azure.py", line 20, in <module>
+    from qwen_agent.llm.base import register_llm
+  File "/home/ek4538/envs/bfcl/lib/python3.12/site-packages/qwen_agent/llm/base.py", line 29, in <module>
+    from qwen_agent.utils.utils import (extract_text_from_message, format_as_multimodal_message, format_as_text_message,
+  File "/home/ek4538/envs/bfcl/lib/python3.12/site-packages/qwen_agent/utils/utils.py", line 34, in <module>
+    import soundfile as sf
+ModuleNotFoundError: No module named 'soundfile'
+/home/ek4538/HPML-Project/results/bfcl_fp8_e5m2/score:

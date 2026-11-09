@@ -2,4 +2,7 @@
 __pycache__/
 *.pyc
 .venv/
-logs/
+# cluster-side logs/ folder only; archived logs under results/runN/ are kept
+/logs/
+# BFCL lock files
+.file_locks/

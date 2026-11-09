@@ -7,38 +7,44 @@ How far can the KV cache of Qwen3-8B shrink, through FP8 quantization or evictio
 agent starts failing? And how many more agent sessions can one A100 40GB then serve?
 Full plan: `KV Cache Management for Long-Context LLM Agents.pdf`.
 
-## Status (Nov 8, 2026)
+## Status (Nov 9, 2026)
 
-**Done**
-- **Environment:** vLLM 0.11.0 on NYU Cloud Bursting. Dependencies are resolved as they were at vLLM 0.11.0's
-  release, and Qwen3-8B is downloaded.
-- **Capacity on one A100-SXM4-40GB** (job 26379, `results/run1/`). The weights take 15.27 GiB, which leaves
-  18.81 GiB for the KV cache at `gpu_memory_utilization=0.90`. The numbers come from vLLM's block pool, not an estimate:
+**Done: M0 to M2, everything planned before the midpoint.** One A100-SXM4-40GB, Qwen3-8B, vLLM 0.11.0.
+Both caches run on the Triton backend, so the cache format is the only difference.
 
-  | KV cache | Tokens in pool | 32K-token sessions |
-  |---|---|---|
-  | BF16 | 136,928 | 4.18 |
-  | FP8 | 273,872 | 8.36 |
+| | BF16 cache | FP8 (E5M2) cache |
+|---|---|---|
+| KV pool, tokens (max length 32K) | 136,928 | 273,904 |
+| 32K-token sessions | 4.18 | 8.36 |
+| BFCL multi-turn base, 200 tasks | 49.5% (99) | 47.0% (94) |
+| BFCL generation time, 16 threads | 2,008 s | 2,187 s |
 
-  BF16 matches the analytical 2 (K, V) × 36 layers × 8 KV heads × 128 dims × 2 B = 144 KiB per token.
-- **FP8 finding:** E4M3, the format we planned, crashes on the A100 in vLLM 0.11. FlashAttention has no FP8
-  cache on sm80, so vLLM falls back to its Triton backend, and Triton supports only E5M2 on sm80
-  (`type fp8e4nv not supported in this architecture`). vLLM's calibrated KV scales apply only to E4M3.
+- **Capacity** (`results/run2/`, `results/run5/`): the weights take 15.27 GiB, which leaves 18.81 GiB for the KV
+  cache at `gpu_memory_utilization=0.90`. BF16 matches the analytical
+  2 (K, V) × 36 layers × 8 KV heads × 128 dims × 2 B = 144 KiB per token.
+- **FP8 on the A100 needs our patch.** For an FP8 cache vLLM falls back to Triton, which has no E4M3 on sm80,
+  and vLLM 0.11 hard-codes E4M3 in three places, so both FP8 formats crashed. `code/patch_vllm_fp8_e5m2.sh`
+  makes E5M2 work: the query stays BF16, and K/V are converted to BF16 as they are read. FP8 is therefore
+  storage only on the A100. Calibrated KV scales apply only to E4M3, so they need another route.
+- **Load test** (30K-token prompts, 256 output tokens, concurrency 2/4/8/16, one run each): preemptions are
+  0/0/14/30 for BF16 and 0/0/0/13 for FP8. Total throughput is about 3.0K tok/s for BF16 and 2.3-2.5K for FP8.
+  FP8 has lower median TTFT at concurrency ≥ 4 but higher TPOT at ≥ 8. Prefilling 30K tokens is
+  compute-bound, so the extra capacity does not raise throughput.
+- **BFCL** (`results/run7/`, bfcl-eval 2026.3.23, thinking on, temperature 0.001): comparing the two runs task by
+  task, 81 tasks fail in both, 20 only with BF16 and 25 only with FP8. McNemar gives p ≈ 0.55, so no difference
+  is detectable. Prompts average 6.6K tokens and stay under 20K, with a 97.7% prefix-cache hit rate and no
+  preemptions. This category never fills even the BF16 pool, so testing compression needs longer histories:
+  BFCL long-context and BrowseComp-Plus.
+- Use the "Base" column of `score/data_multi_turn.csv`. "Overall" averages in three categories we did not run.
 
-**Running (run2, results will be added to `results/run2/`)**
-- BF16 vs FP8-E5M2, both on the Triton backend so only the cache format differs. The runs measure capacity
-  and compare greedy answers, then run load tests with 2, 4, 8 and 16 concurrent 30K-token requests. They
-  record throughput, TTFT and TPOT at p50/p99, preemptions and KV usage.
-
-**Before the midpoint (Thu, Nov 12)**
-1. BFCL v3 multi-turn baseline accuracy with BF16 vs FP8, and the token length of the task histories.
-2. Midpoint report (2 pages).
+**Before the midpoint (Thu, Nov 12):** the 2-page midpoint report. Shreyansh: please send your contributions.
 
 **After the midpoint**
 1. SnapKV in kvpress, checked against the published SCBench results.
 2. E4M3 with calibrated scales through another route (FlashInfer backend or a newer vLLM).
 3. Our turn-aware block-level eviction in kvpress.
-4. 2x/4x/8x compression sweep on BFCL and BrowseComp-Plus, with accuracy turn by turn.
+4. 2x/4x/8x compression sweep on BFCL (long-context) and BrowseComp-Plus, with accuracy turn by turn.
+5. A repeated BF16 BFCL run, to measure how much results vary between repeats.
 
 ## Layout
 
@@ -47,8 +53,15 @@ code/
   setup_vllm_env.sh / .sbatch   one-time setup, run as a job: Python 3.12 venv + vLLM 0.11.0 + Qwen3-8B
   m1_capacity.py / .sbatch      KV pool size and max 32K sessions per cache dtype, plus greedy answers to compare
   m1_load.sbatch                vllm serve + vllm bench serve at concurrency 2/4/8/16, plus /metrics counters
+  patch_vllm_fp8_e5m2.sh        3-line fix to vLLM 0.11's Triton path so fp8_e5m2 works on sm80 (keeps .orig backups)
+  setup_bfcl_env.sh             BFCL evaluator in its own venv (~/envs/bfcl), with an import check
+  m2_bfcl.sbatch KV [CAT]       vllm serve + bfcl generate/evaluate for one cache type, plus /metrics counters
 results/
   run1/                         Python 3.9 crash (jobs 26360, 26363), then the first capacity run (jobs 26378, 26379)
+  run2/                         BF16 capacity and load on Triton (jobs 26394-26396); E5M2 crash logs
+  run5/                         FP8-E5M2 capacity and load with the patch (runs 3-4 were failed patch attempts)
+  run6/                         BFCL crash at import: qwen_agent needs soundfile (jobs 27118, 27119)
+  run7/                         BFCL multi_turn_base, BF16 vs FP8-E5M2 (jobs 27265, 27266)
 ```
 
 ## Running on the cluster (gotchas we hit)
@@ -69,7 +82,10 @@ Order: put the files of `code/` in `~/HPML-Project`, then:
 ```
 cd ~/HPML-Project && mkdir -p logs results && unset SLURM_GET_USER_ENV
 jid=$(sbatch --parsable setup_vllm_env.sbatch) && sbatch --dependency=afterok:$jid m1_capacity.sbatch
-VLLM_ATTENTION_BACKEND=TRITON_ATTN sbatch m1_load.sbatch auto        # and: ... m1_load.sbatch fp8_e5m2
+bash patch_vllm_fp8_e5m2.sh      # once after setup; re-running setup_vllm_env.sh wipes the venv, so re-patch after it
+export VLLM_ATTENTION_BACKEND=TRITON_ATTN
+sbatch m1_load.sbatch auto && sbatch m1_load.sbatch fp8_e5m2
+bash setup_bfcl_env.sh && sbatch m2_bfcl.sbatch auto && sbatch m2_bfcl.sbatch fp8_e5m2   # BFCL, about 35 min each
 ```
 
 Before each new run, archive the previous one:
