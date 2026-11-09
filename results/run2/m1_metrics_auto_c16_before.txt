@@ -1,0 +1,7 @@
+vllm:kv_cache_usage_perc{engine="0",model_name="Qwen/Qwen3-8B"} 0.0
+vllm:prefix_cache_queries_total{engine="0",model_name="Qwen/Qwen3-8B"} 4.461e+07
+vllm:prefix_cache_queries_created{engine="0",model_name="Qwen/Qwen3-8B"} 1.7941091797020733e+09
+vllm:prefix_cache_hits_total{engine="0",model_name="Qwen/Qwen3-8B"} 2.3745056e+07
+vllm:prefix_cache_hits_created{engine="0",model_name="Qwen/Qwen3-8B"} 1.7941091797020936e+09
+vllm:num_preemptions_total{engine="0",model_name="Qwen/Qwen3-8B"} 14.0
+vllm:num_preemptions_created{engine="0",model_name="Qwen/Qwen3-8B"} 1.7941091797021122e+09

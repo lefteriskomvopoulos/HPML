@@ -1,0 +1,42 @@
+kv=fp8_e5m2  VLLM_ATTENTION_BACKEND=TRITON_ATTN
+server died
+[1;36m(APIServer pid=3187)[0;0m     await run_server_worker(listen_address, sock, args, **uvicorn_kwargs)
+[1;36m(APIServer pid=3187)[0;0m   File "/home/ek4538/envs/vllm/lib/python3.12/site-packages/vllm/entrypoints/openai/api_server.py", line 1902, in run_server_worker
+[1;36m(APIServer pid=3187)[0;0m     async with build_async_engine_client(
+[1;36m(APIServer pid=3187)[0;0m                ^^^^^^^^^^^^^^^^^^^^^^^^^^
+[1;36m(APIServer pid=3187)[0;0m   File "/home/ek4538/.local/share/uv/python/cpython-3.12.15-linux-x86_64-gnu/lib/python3.12/contextlib.py", line 210, in __aenter__
+[1;36m(APIServer pid=3187)[0;0m     return await anext(self.gen)
+[1;36m(APIServer pid=3187)[0;0m            ^^^^^^^^^^^^^^^^^^^^^
+[1;36m(APIServer pid=3187)[0;0m   File "/home/ek4538/envs/vllm/lib/python3.12/site-packages/vllm/entrypoints/openai/api_server.py", line 180, in build_async_engine_client
+[1;36m(APIServer pid=3187)[0;0m     async with build_async_engine_client_from_engine_args(
+[1;36m(APIServer pid=3187)[0;0m                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[1;36m(APIServer pid=3187)[0;0m   File "/home/ek4538/.local/share/uv/python/cpython-3.12.15-linux-x86_64-gnu/lib/python3.12/contextlib.py", line 210, in __aenter__
+[1;36m(APIServer pid=3187)[0;0m     return await anext(self.gen)
+[1;36m(APIServer pid=3187)[0;0m            ^^^^^^^^^^^^^^^^^^^^^
+[1;36m(APIServer pid=3187)[0;0m   File "/home/ek4538/envs/vllm/lib/python3.12/site-packages/vllm/entrypoints/openai/api_server.py", line 225, in build_async_engine_client_from_engine_args
+[1;36m(APIServer pid=3187)[0;0m     async_llm = AsyncLLM.from_vllm_config(
+[1;36m(APIServer pid=3187)[0;0m                 ^^^^^^^^^^^^^^^^^^^^^^^^^^
+[1;36m(APIServer pid=3187)[0;0m   File "/home/ek4538/envs/vllm/lib/python3.12/site-packages/vllm/utils/__init__.py", line 1572, in inner
+[1;36m(APIServer pid=3187)[0;0m     return fn(*args, **kwargs)
+[1;36m(APIServer pid=3187)[0;0m            ^^^^^^^^^^^^^^^^^^^
+[1;36m(APIServer pid=3187)[0;0m   File "/home/ek4538/envs/vllm/lib/python3.12/site-packages/vllm/v1/engine/async_llm.py", line 207, in from_vllm_config
+[1;36m(APIServer pid=3187)[0;0m     return cls(
+[1;36m(APIServer pid=3187)[0;0m            ^^^^
+[1;36m(APIServer pid=3187)[0;0m   File "/home/ek4538/envs/vllm/lib/python3.12/site-packages/vllm/v1/engine/async_llm.py", line 134, in __init__
+[1;36m(APIServer pid=3187)[0;0m     self.engine_core = EngineCoreClient.make_async_mp_client(
+[1;36m(APIServer pid=3187)[0;0m                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[1;36m(APIServer pid=3187)[0;0m   File "/home/ek4538/envs/vllm/lib/python3.12/site-packages/vllm/v1/engine/core_client.py", line 102, in make_async_mp_client
+[1;36m(APIServer pid=3187)[0;0m     return AsyncMPClient(*client_args)
+[1;36m(APIServer pid=3187)[0;0m            ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[1;36m(APIServer pid=3187)[0;0m   File "/home/ek4538/envs/vllm/lib/python3.12/site-packages/vllm/v1/engine/core_client.py", line 769, in __init__
+[1;36m(APIServer pid=3187)[0;0m     super().__init__(
+[1;36m(APIServer pid=3187)[0;0m   File "/home/ek4538/envs/vllm/lib/python3.12/site-packages/vllm/v1/engine/core_client.py", line 448, in __init__
+[1;36m(APIServer pid=3187)[0;0m     with launch_core_engines(vllm_config, executor_class,
+[1;36m(APIServer pid=3187)[0;0m          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[1;36m(APIServer pid=3187)[0;0m   File "/home/ek4538/.local/share/uv/python/cpython-3.12.15-linux-x86_64-gnu/lib/python3.12/contextlib.py", line 144, in __exit__
+[1;36m(APIServer pid=3187)[0;0m     next(self.gen)
+[1;36m(APIServer pid=3187)[0;0m   File "/home/ek4538/envs/vllm/lib/python3.12/site-packages/vllm/v1/engine/utils.py", line 732, in launch_core_engines
+[1;36m(APIServer pid=3187)[0;0m     wait_for_engine_startup(
+[1;36m(APIServer pid=3187)[0;0m   File "/home/ek4538/envs/vllm/lib/python3.12/site-packages/vllm/v1/engine/utils.py", line 785, in wait_for_engine_startup
+[1;36m(APIServer pid=3187)[0;0m     raise RuntimeError("Engine core initialization failed. "
+[1;36m(APIServer pid=3187)[0;0m RuntimeError: Engine core initialization failed. See root cause above. Failed core proc(s): {}
