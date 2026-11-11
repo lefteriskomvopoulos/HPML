@@ -5,11 +5,12 @@ once, SnapKV evicts from it, and every request is then answered against that sam
 (the kvpress pipeline appends each question and strips it and its answer from the cache afterwards).
 
 --mode query_agnostic   compress the context alone; SnapKV's observation window is the context's tail
---mode query_aware      append request 1 to the context before compressing (SnapKV as published, and as
-                        SCBench runs it); requests 2..n then reuse a cache selected for request 1.
-                        Request i >= 2 is sent as a new user turn after request 1 and its gold answer;
-                        without that, request i lands in the same user message as request 1 and the model
-                        answers request 1 again (seen with Qwen2.5-7B, job 28610).
+--mode query_aware      append request 1 to the context before compressing, so SnapKV's observation window
+                        ends with it (SnapKV as published, and as SCBench runs it). Request 1 is then dropped
+                        from the cache, and all requests, request 1 included, are asked exactly as in
+                        query_agnostic mode: the two modes differ only in which context tokens are kept.
+                        (Asking request i after request 1 in the prompt failed both ways: Qwen2.5 answered
+                        request 1 again, job 28610; with request 1's answer in between, Qwen3 copied it, run 9.)
 SCBench's headline finding is that query-aware eviction holds on request 1 and drops on later requests,
 so the score is reported per request index.
 
@@ -19,6 +20,9 @@ first 256 tokens (task header) plus a window around the row's answers, placed so
 depth. Rows whose answers cannot be found in the context (QA, summary, choice) keep the head. --limit takes
 evenly spaced rows, so all depths are covered.
 
+scbench_prefix_suffix requests get the answer prefix "The word is: ": without it Qwen3 writes a step-by-step plan
+and runs out of tokens before naming the word (0/250 with no compression). Applied to every model.
+
 Local smoke test (CPU/MPS, small model, truncated context):
     python m3_scbench_snapkv.py --model Qwen/Qwen3-0.6B --task scbench_kv --limit 2 --max-context 4096 \
         --press snapkv --ratio 0.5 --out results/m3_smoke.jsonl
@@ -27,12 +31,14 @@ import argparse
 import bisect
 import json
 import time
+from dataclasses import dataclass
 
 import torch
 from datasets import load_dataset
 from transformers import pipeline
 
 from kvpress import SnapKVPress
+from kvpress.utils import compute_n_kept
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--model", default="Qwen/Qwen3-8B")
@@ -64,19 +70,35 @@ if a.device == "cuda":
     except ImportError:
         model_kwargs["attn_implementation"] = "sdpa"
 pipe = pipeline("kv-press-text-generation", model=a.model, device=a.device, model_kwargs=model_kwargs)
-press = SnapKVPress(compression_ratio=a.ratio, window_size=a.window, kernel_size=a.kernel) \
-    if a.press == "snapkv" else None
 
 
-def chat_bridges(tok):
-    """Template text that closes user turn 1 and opens assistant turn 1, and that closes it and opens user turn 2."""
-    msgs = [{"role": "user", "content": "<<U>>"}, {"role": "assistant", "content": "<<A>>"},
-            {"role": "user", "content": "<<Q>>"}]
-    s = tok.apply_chat_template(msgs, tokenize=False, enable_thinking=False)
-    return s.split("<<U>>")[1].split("<<A>>")[0], s.split("<<A>>")[1].split("<<Q>>")[0]
+@dataclass
+class QueryAwareSnapKVPress(SnapKVPress):
+    """SnapKV scored with a window that ends with the last n_question prefilled tokens (request 1), which are then
+    dropped: only context tokens are kept, in their original order (ScorerPress keeps them in score order)."""
+    n_question: int = 0
+
+    def compress(self, module, hidden_states, keys, values, attentions, kwargs):
+        n_ctx = keys.shape[2] - self.n_question
+        scores = self.score(module, hidden_states, keys, values, attentions, kwargs)[..., :n_ctx]
+        idx = scores.topk(compute_n_kept(n_ctx, self.compression_ratio), dim=-1).indices.sort(dim=-1).values
+        idx = idx.unsqueeze(-1).expand(-1, -1, -1, module.head_dim)
+        return keys.gather(2, idx).contiguous(), values.gather(2, idx).contiguous()
 
 
-to_assistant, to_user = chat_bridges(pipe.tokenizer)
+# query_aware always uses the press, also at ratio 0: it still has to drop request 1.
+if a.mode == "query_aware":
+    press = QueryAwareSnapKVPress(compression_ratio=a.ratio, window_size=a.window, kernel_size=a.kernel)
+    # The pipeline positions requests after the full prefill; shift them back over the dropped request 1, so
+    # ratio 0 is the same computation as query_agnostic.
+    _generate_answer = pipe.generate_answer
+    pipe.generate_answer = lambda question_ids, cache, context_length, max_new_tokens: _generate_answer(
+        question_ids, cache, context_length - press.n_question, max_new_tokens)
+elif a.press == "snapkv":
+    press = SnapKVPress(compression_ratio=a.ratio, window_size=a.window, kernel_size=a.kernel)
+else:
+    press = None
+answer_prefix = "The word is: " if a.task == "scbench_prefix_suffix" else ""
 
 
 HEAD = 256
@@ -138,15 +160,15 @@ with open(a.out, "w") as f:
         # Crop here, not in the pipeline: it truncates after request 1 is appended (query_aware) and keeps the head.
         golds = [g for t in turns for g in gold_list(t["answer"])]
         context, ctx_tokens, how, depth = crop(row["context"], golds, pipe.tokenizer, a.max_context)
+        ctx = context
         if a.mode == "query_aware":
-            a1 = gold_list(turns[0]["answer"])[0]
-            ctx, qs_run = context + qs[0], [""] + [to_assistant + a1 + to_user + q for q in qs[1:]]
-        else:
-            ctx, qs_run = context, qs
+            ctx = context + qs[0]
+            press.n_question = (len(pipe.tokenizer.encode(ctx, add_special_tokens=False))
+                                - len(pipe.tokenizer.encode(context, add_special_tokens=False)))
         if a.device == "cuda":
             torch.cuda.reset_peak_memory_stats()
         t0 = time.time()
-        out = pipe(ctx, questions=qs_run, press=press, max_new_tokens=a.max_new_tokens,
+        out = pipe(ctx, questions=qs, answer_prefix=answer_prefix, press=press, max_new_tokens=a.max_new_tokens,
                    max_context_length=a.max_context + 4096, enable_thinking=False)
         dt = time.time() - t0
         peak = round(torch.cuda.max_memory_allocated() / 2**30, 2) if a.device == "cuda" else None
