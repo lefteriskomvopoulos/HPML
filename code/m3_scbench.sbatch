@@ -34,6 +34,5 @@ for r in $RATIOS; do
   python -u m3_scbench_snapkv.py --model $MODEL --task $TASK --mode $MODE --press $press --ratio $r \
     --limit $LIMIT --max-context $MAXCTX --max-new-tokens $MAXNEW --out $out.part \
     && mv $out.part $out || echo "!! ratio=$r FAILED"
-  nvidia-smi --query-gpu=memory.used --format=csv,noheader
 done
 python m3_summarize.py results/m3/${TAG}__${TASK}__${MODE}__*.jsonl

@@ -7,6 +7,9 @@ once, SnapKV evicts from it, and every request is then answered against that sam
 --mode query_agnostic   compress the context alone; SnapKV's observation window is the context's tail
 --mode query_aware      append request 1 to the context before compressing (SnapKV as published, and as
                         SCBench runs it); requests 2..n then reuse a cache selected for request 1.
+                        Request i >= 2 is sent as a new user turn after request 1 and its gold answer;
+                        without that, request i lands in the same user message as request 1 and the model
+                        answers request 1 again (seen with Qwen2.5-7B, job 28610).
 SCBench's headline finding is that query-aware eviction holds on request 1 and drops on later requests,
 so the score is reported per request index.
 
@@ -56,6 +59,17 @@ press = SnapKVPress(compression_ratio=a.ratio, window_size=a.window, kernel_size
     if a.press == "snapkv" else None
 
 
+def chat_bridges(tok):
+    """Template text that closes user turn 1 and opens assistant turn 1, and that closes it and opens user turn 2."""
+    msgs = [{"role": "user", "content": "<<U>>"}, {"role": "assistant", "content": "<<A>>"},
+            {"role": "user", "content": "<<Q>>"}]
+    s = tok.apply_chat_template(msgs, tokenize=False, enable_thinking=False)
+    return s.split("<<U>>")[1].split("<<A>>")[0], s.split("<<A>>")[1].split("<<Q>>")[0]
+
+
+to_assistant, to_user = chat_bridges(pipe.tokenizer)
+
+
 def gold_list(ans):
     """SCBench answers are strings; some tasks encode a list of acceptable answers as JSON."""
     try:
@@ -76,20 +90,26 @@ with open(a.out, "w") as f:
         ids = pipe.tokenizer.encode(row["context"], add_special_tokens=False)
         context = pipe.tokenizer.decode(ids[:a.max_context]) if len(ids) > a.max_context else row["context"]
         if a.mode == "query_aware":
-            ctx, qs_run = context + qs[0], [""] + qs[1:]
+            a1 = gold_list(turns[0]["answer"])[0]
+            ctx, qs_run = context + qs[0], [""] + [to_assistant + a1 + to_user + q for q in qs[1:]]
         else:
             ctx, qs_run = context, qs
+        if a.device == "cuda":
+            torch.cuda.reset_peak_memory_stats()
         t0 = time.time()
         out = pipe(ctx, questions=qs_run, press=press, max_new_tokens=a.max_new_tokens,
                    max_context_length=a.max_context + 4096, enable_thinking=False)
         dt = time.time() - t0
+        peak = round(torch.cuda.max_memory_allocated() / 2**30, 2) if a.device == "cuda" else None
         for i, (t, pred) in enumerate(zip(turns, out["answers"])):
             gold = gold_list(t["answer"])
             # Substring hit: SCBench's metric for the retrieval tasks (kv, prefix_suffix, vt, repoqa).
             # Other tasks need SCBench's own scorer, run on the saved predictions.
             hit = any(g.strip().lower() in pred.lower() for g in gold)
             rec = {"task": a.task, "id": row["id"], "turn": i, "press": a.press, "ratio": a.ratio,
-                   "mode": a.mode, "ctx_tokens": min(len(ids), a.max_context), "pred": pred, "gold": gold, "hit": hit, "row_s": round(dt, 1)}
+                   "mode": a.mode, "ctx_tokens": min(len(ids), a.max_context),
+                   "pred": pred, "gold": gold, "hit": hit, "row_s": round(dt, 1),
+                   "peak_gib": peak}
             f.write(json.dumps(rec) + "\n")
             print(f"id={row['id']} turn={i} hit={hit} pred={pred[:80]!r}")
 
