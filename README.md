@@ -56,6 +56,10 @@ code/
   patch_vllm_fp8_e5m2.sh        3-line fix to vLLM 0.11's Triton path so fp8_e5m2 works on sm80 (keeps .orig backups)
   setup_bfcl_env.sh             BFCL evaluator in its own venv (~/envs/bfcl), with an import check
   m2_bfcl.sbatch KV [CAT]       vllm serve + bfcl generate/evaluate for one cache type, plus /metrics counters
+  setup_kvpress_env.sh / .sbatch  one-time M3 setup, run as a job: ~/envs/kvpress (kvpress 0.5.5) + models + SCBench
+  m3_scbench_snapkv.py          SnapKV (kvpress) on one SCBench task: compress the shared context once, answer every request
+  m3_scbench.sbatch M T MODE R  one model/task/mode over eviction ratios R (0 = full cache); resumes by resubmitting
+  m3_summarize.py               accuracy per request index for each M3 output file
 results/
   run1/                         Python 3.9 crash (jobs 26360, 26363), then the first capacity run (jobs 26378, 26379)
   run2/                         BF16 capacity and load on Triton (jobs 26394-26396); E5M2 crash logs
@@ -86,6 +90,8 @@ bash patch_vllm_fp8_e5m2.sh      # once after setup; re-running setup_vllm_env.s
 export VLLM_ATTENTION_BACKEND=TRITON_ATTN
 sbatch m1_load.sbatch auto && sbatch m1_load.sbatch fp8_e5m2
 bash setup_bfcl_env.sh && sbatch m2_bfcl.sbatch auto && sbatch m2_bfcl.sbatch fp8_e5m2   # BFCL, about 35 min each
+jid=$(sbatch --parsable setup_kvpress_env.sbatch)                                       # M3 setup
+LIMIT=2 MAXCTX=8192 sbatch --dependency=afterok:$jid m3_scbench.sbatch Qwen/Qwen2.5-7B-Instruct scbench_kv query_aware "0 0.5"
 ```
 
 Before each new run, archive the previous one:
