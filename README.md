@@ -7,9 +7,9 @@ How far can the KV cache of Qwen3-8B shrink, through FP8 quantization or evictio
 agent starts failing? And how many more agent sessions can one A100 40GB then serve?
 Full plan: `KV Cache Management for Long-Context LLM Agents.pdf`.
 
-## Status (Nov 9, 2026)
+## Status (Nov 12, 2026)
 
-**Done: M0 to M2, everything planned before the midpoint.** One A100-SXM4-40GB, Qwen3-8B, vLLM 0.11.0.
+**Done: M0 to M3.** M0-M2 (before the midpoint): one A100-SXM4-40GB, Qwen3-8B, vLLM 0.11.0.
 Both caches run on the Triton backend, so the cache format is the only difference.
 
 | | BF16 cache | FP8 (E5M2) cache |
@@ -37,10 +37,35 @@ Both caches run on the Triton backend, so the cache format is the only differenc
   BFCL long-context and BrowseComp-Plus.
 - Use the "Base" column of `score/data_multi_turn.csv`. "Overall" averages in three categories we did not run.
 
-**Before the midpoint (Thu, Nov 12):** the 2-page midpoint report. Shreyansh: please send your contributions.
+**M3: SnapKV on SCBench** (`results/run9/`, kvpress 0.5.5 on transformers, not vLLM). The shared context is
+compressed once and then answers 5 requests. 50 rows per task, contexts cropped to 32K tokens with the answers
+kept at their original depth, greedy, thinking off, substring hit. *Query-aware* compresses with request 1 in
+the observation window; *query-agnostic* compresses the context alone. Accuracy at 2x compression:
+
+| | full cache | query-aware, request 1 | query-aware, requests 2-5 | query-agnostic |
+|---|---|---|---|---|
+| Qwen2.5-7B-Instruct, `kv` | 0.86 | 0.72 | 0.13 | 0.07 |
+| Qwen2.5-7B-Instruct, `prefix_suffix` | 0.82 | 0.56 | 0.03 | 0.06 |
+| Qwen3-8B, `kv` | 1.00 | 0.96 | 0.31 | 0.11 |
+| Qwen3-8B, `prefix_suffix` | 0.34 | 0.36 | 0.04 | 0.05 |
+
+- **A query-aware cache serves only the question it was compressed for.** Later requests fall to about the
+  query-agnostic level, on both models and both tasks. Standard errors are about ±0.07 for request 1 and ±0.03
+  for requests 2-5.
+- **Without the question, SnapKV cannot do exact retrieval:** below 0.45 already at 1.33x, near 0 from 4x on.
+  Its observation window is the end of the context, which says nothing about which key will be asked for.
+- **Qwen3 is weak on `prefix_suffix` even with the full cache** (0.34). It often makes up a word by joining the
+  prefix and suffix; this is not a scoring artifact. That panel says little about compression.
+- **Against the paper** (`results/run9/scbench_comparison.md`): SCBench's findings reproduce qualitatively (first
+  query fine, later ones fail; sharp drop by 4x; SnapKV near 0 on both tasks). Not numerically: SCBench has no
+  Qwen2.5-7B or Qwen3, uses ~120K contexts, and tests SnapKV only at ~30x, where even request 1 is at 0. Our
+  milder ratios show the query-aware vs agnostic gap their Table 5 cannot.
+- All ratios, with error bars: `results/run9/m3_tables.md` and `m3_scbench.png`.
+
+**Compute left:** about 1,120 of 18,000 GPU-minutes on `ece_gy_9143_b-2026fa` (≈ 18.5 A100-hours), as of Nov 12.
 
 **After the midpoint**
-1. SnapKV in kvpress, checked against the published SCBench results.
+1. ~~SnapKV in kvpress, checked against the published SCBench results.~~ Done (M3 above).
 2. E4M3 with calibrated scales through another route (FlashInfer backend or a newer vLLM).
 3. Our turn-aware block-level eviction in kvpress.
 4. 2x/4x/8x compression sweep on BFCL (long-context) and BrowseComp-Plus, with accuracy turn by turn.
@@ -67,6 +92,9 @@ results/
   run5/                         FP8-E5M2 capacity and load with the patch (runs 3-4 were failed patch attempts)
   run6/                         BFCL crash at import: qwen_agent needs soundfile (jobs 27118, 27119)
   run7/                         BFCL multi_turn_base, BF16 vs FP8-E5M2 (jobs 27265, 27266)
+  run9/                         M3 SnapKV on SCBench, 2 models x 2 tasks x 2 modes (36 files): tables, figure and
+                                paper comparison. Final results from jobs 28730, 28801, 28919-28921, 28924, 29081,
+                                29652, 29745; the other logs are smoke tests and runs superseded by harness fixes
 ```
 
 ## Running on the cluster (gotchas we hit)
@@ -93,6 +121,13 @@ sbatch m1_load.sbatch auto && sbatch m1_load.sbatch fp8_e5m2
 bash setup_bfcl_env.sh && sbatch m2_bfcl.sbatch auto && sbatch m2_bfcl.sbatch fp8_e5m2   # BFCL, about 35 min each
 jid=$(sbatch --parsable setup_kvpress_env.sbatch)                                       # M3 setup
 LIMIT=2 MAXCTX=8192 sbatch --dependency=afterok:$jid m3_scbench.sbatch Qwen/Qwen2.5-7B-Instruct scbench_kv query_aware "0 0.5"
+# M3 grid, per model (Qwen/Qwen2.5-7B-Instruct, Qwen/Qwen3-8B) and task (scbench_kv, scbench_prefix_suffix).
+# Query-aware skips ratio 0: the query-agnostic r0 run is the full cache for both. A ratio takes ~10 min for
+# Qwen2.5 and ~30 min for Qwen3, so 5 Qwen3 ratios overrun 2 h: resubmit the same line, finished ratios are skipped.
+sbatch --time=02:00:00 m3_scbench.sbatch Qwen/Qwen3-8B scbench_kv query_agnostic "0 0.25 0.5 0.75 0.875"
+sbatch --time=02:00:00 m3_scbench.sbatch Qwen/Qwen3-8B scbench_kv query_aware    "0.25 0.5 0.75 0.875"
+python m3_summarize.py results/m3/*.jsonl                  # quick per-request check
+python m3_report.py results/m3 .                           # tables + figure (needs matplotlib; run locally)
 ```
 
 Before each new run, archive the previous one:
