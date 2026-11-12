@@ -60,6 +60,7 @@ code/
   m3_scbench_snapkv.py          SnapKV (kvpress) on one SCBench task: compress the shared context once, answer every request
   m3_scbench.sbatch M T MODE R  one model/task/mode over eviction ratios R (0 = full cache); resumes by resubmitting
   m3_summarize.py               accuracy per request index for each M3 output file
+  m3_report.py DIR [OUT]        M3 report tables (m3_tables.md) and figure (m3_scbench.png); needs matplotlib
 results/
   run1/                         Python 3.9 crash (jobs 26360, 26363), then the first capacity run (jobs 26378, 26379)
   run2/                         BF16 capacity and load on Triton (jobs 26394-26396); E5M2 crash logs
