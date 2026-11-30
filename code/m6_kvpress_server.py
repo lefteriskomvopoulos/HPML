@@ -28,6 +28,10 @@ compressed as the conversation grows, and keeps that cache between requests:
 exactly what enable_thinking=False does in its chat template. BFCL then stores no reasoning, so earlier prompts stay
 exact prefixes of later ones, and decoding up to 4096 thinking tokens per call on transformers is not affordable.
 
+--max-model-len: Qwen3-8B has 40,960 positions, and long_context histories can pass that (43K seen). vLLM rejects such a
+prompt and BFCL records the task as failed ("Error during inference"); this server does the same, so the full-cache
+baseline matches vLLM. Compression does not help here: kept tokens keep their original positions.
+
 Per-request stats go to --log (JSONL): reused/prefilled tokens, cache size vs target, paged footprint, timings.
 
     python m6_kvpress_server.py --model Qwen/Qwen3-8B --press snapkv --ratio 0.5 --port 1053 --log results/m6/x.jsonl
@@ -57,6 +61,8 @@ ap.add_argument("--protect-tail", type=int, default=64, help="last N prompt toke
 ap.add_argument("--block", type=int, default=16, help="vLLM block size, for the paged footprint")
 ap.add_argument("--think", action="store_true", help="leave thinking on (default: off, see docstring)")
 ap.add_argument("--max-gen", type=int, default=1024, help="cap on new tokens per call, below BFCL's max_tokens")
+ap.add_argument("--max-model-len", type=int, default=40960,
+                help="reject longer prompts with HTTP 400, as `vllm serve --max-model-len 40960` does in M2")
 ap.add_argument("--port", type=int, default=1053)
 ap.add_argument("--log", default=None)
 ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else
@@ -198,10 +204,20 @@ def crop_to(p):
     return True
 
 
+class ContextOverflow(ValueError):
+    pass
+
+
 @torch.no_grad()
 def complete(prompt, max_tokens, stop_ids, skip_special):
     t0 = time.time()
     ids = tok.encode(prompt, add_special_tokens=False)
+    if len(ids) > a.max_model_len - 2:                  # BFCL's own check: input + 2 must fit
+        if a.log:
+            with open(a.log, "a") as f:
+                f.write(json.dumps({"t": round(t0, 2), "prompt_tokens": len(ids), "overflow": True}) + "\n")
+        raise ContextOverflow(f"This model's maximum context length is {a.max_model_len} tokens. "
+                              f"However, your prompt has {len(ids)} tokens.")
     suffix = NO_THINK if (not a.think and prompt.endswith(GEN_PROMPT)) else []
     p = 0
     while p < min(len(ids), len(S.ids)) and ids[p] == S.ids[p]:
@@ -239,7 +255,7 @@ def complete(prompt, max_tokens, stop_ids, skip_special):
 
     stops = EOS | set(stop_ids or [])
     gen, nxt, finish = [], int(out.logits[0, -1].argmax()), "length"
-    for i in range(min(max_tokens, a.max_gen)):
+    for i in range(min(max_tokens, a.max_gen, a.max_model_len - n_total)):
         if nxt in stops:
             finish = "stop"
             break
@@ -285,8 +301,11 @@ class Handler(BaseHTTPRequestHandler):
         req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         prompt = req["prompt"] if isinstance(req["prompt"], str) else req["prompt"][0]
         # temperature is ignored: greedy (BFCL asks for 0.001, which vLLM raises to 0.01, effectively greedy too)
-        text, n_in, n_out, finish = complete(prompt, int(req.get("max_tokens") or 1024), req.get("stop_token_ids"),
-                                             req.get("skip_special_tokens", True))
+        try:
+            text, n_in, n_out, finish = complete(prompt, int(req.get("max_tokens") or 1024),
+                                                 req.get("stop_token_ids"), req.get("skip_special_tokens", True))
+        except ContextOverflow as e:
+            return self._send(400, {"object": "error", "message": str(e), "type": "BadRequestError", "code": 400})
         self._send(200, {"id": f"cmpl-{time.time_ns()}", "object": "text_completion", "created": int(time.time()),
                          "model": req.get("model", a.model),
                          "choices": [{"index": 0, "text": text, "finish_reason": finish, "logprobs": None}],
