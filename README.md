@@ -86,6 +86,10 @@ code/
   m3_scbench.sbatch M T MODE R  one model/task/mode over eviction ratios R (0 = full cache); resumes by resubmitting
   m3_summarize.py               accuracy per request index for each M3 output file
   m3_report.py DIR [OUT]        M3 report tables (m3_tables.md) and figure (m3_scbench.png); needs matplotlib
+  m6_kvpress_server.py          OpenAI-compatible /v1/completions on transformers + kvpress, one compressed session cache
+                                kept across BFCL steps (press none/snapkv/streaming_llm/turn_aware, global ratio)
+  m6_bfcl.sbatch PRESS RATIO    the server + bfcl generate/evaluate on a fixed task subset (LIMIT, default 50)
+  m6_turns.py ROOT...           accuracy after each turn (from BFCL's score file) + cache size from the server log
 results/
   run1/                         Python 3.9 crash (jobs 26360, 26363), then the first capacity run (jobs 26378, 26379)
   run2/                         BF16 capacity and load on Triton (jobs 26394-26396); E5M2 crash logs
@@ -128,6 +132,13 @@ sbatch --time=02:00:00 m3_scbench.sbatch Qwen/Qwen3-8B scbench_kv query_agnostic
 sbatch --time=02:00:00 m3_scbench.sbatch Qwen/Qwen3-8B scbench_kv query_aware    "0.25 0.5 0.75 0.875"
 python m3_summarize.py results/m3/*.jsonl                  # quick per-request check
 python m3_report.py results/m3 .                           # tables + figure (needs matplotlib; run locally)
+# M6: compression sweep on BFCL multi_turn_long_context (thinking off), ~/envs/kvpress + ~/envs/bfcl.
+# Copy m6_*.py next to the sbatch. LIMIT tasks (default 50), the same ids in every job; a timed-out job resumes
+# when resubmitted. Generation stops 10 min before --time. Another account: sbatch --account=... --partition=...
+LIMIT=5 sbatch --time=00:45:00 m6_bfcl.sbatch none 0        # probe: s/task and max history before the sweep
+sbatch m6_bfcl.sbatch none 0                                # full cache on the same server: the baseline
+for r in 0.5 0.75 0.875; do sbatch m6_bfcl.sbatch snapkv $r; sbatch m6_bfcl.sbatch streaming_llm $r; done
+~/envs/bfcl/bin/python m6_turns.py results/m6/*/           # accuracy after each turn, kept / paged cache fraction
 ```
 
 Before each new run, archive the previous one:
