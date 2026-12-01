@@ -90,6 +90,10 @@ code/
                                 kept across BFCL steps (press none/snapkv/streaming_llm/turn_aware, global ratio)
   m6_bfcl.sbatch PRESS RATIO    the server + bfcl generate/evaluate on a fixed task subset (LIMIT, default 50)
   m6_turns.py ROOT...           accuracy after each turn (from BFCL's score file) + cache size from the server log
+  m6_vllm_proxy.py              thinking-off proxy in front of vllm serve (same think block, 40,960 limit, max-gen)
+  m6_vllm.sbatch [KV]           anchor: the same tasks on vllm serve + the proxy (full cache, or another KV dtype)
+  m6_report.py ROOT...          M6 tables (m6_tables.md, McNemar vs full cache) and figures (m6_turns.png,
+                                m6_frontier.png = accuracy vs blocks freed); needs matplotlib for the figures
 results/
   run1/                         Python 3.9 crash (jobs 26360, 26363), then the first capacity run (jobs 26378, 26379)
   run2/                         BF16 capacity and load on Triton (jobs 26394-26396); E5M2 crash logs
@@ -139,6 +143,9 @@ LIMIT=5 sbatch --time=00:45:00 m6_bfcl.sbatch none 0        # probe: s/task and 
 sbatch m6_bfcl.sbatch none 0                                # full cache on the same server: the baseline
 for r in 0.5 0.75 0.875; do sbatch m6_bfcl.sbatch snapkv $r; sbatch m6_bfcl.sbatch streaming_llm $r; done
 ~/envs/bfcl/bin/python m6_turns.py results/m6/*/           # accuracy after each turn, kept / paged cache fraction
+for r in 0.25; do sbatch m6_bfcl.sbatch snapkv $r; sbatch m6_bfcl.sbatch streaming_llm $r; done   # 1.33x
+LIMIT=200 sbatch m6_vllm.sbatch                             # anchor: vLLM, full cache, same ids (needs ~/envs/vllm)
+python m6_report.py results/m6/*__n200                      # tables + figures (needs matplotlib; run locally)
 ```
 
 Before each new run, archive the previous one:

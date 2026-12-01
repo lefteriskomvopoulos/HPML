@@ -60,7 +60,7 @@ def run_summary(root):
     reqs = [r for r in reqs if not r.get("overflow")]
     mean = lambda xs: sum(xs) / len(xs) if xs else float("nan")
     return {"run": os.path.basename(os.path.normpath(root)), "n": len(n_turns), "scored": bool(sc),
-            "surv": surv, "other": other,
+            "fail_turn": {i: fails.get(i) for i in n_turns}, "surv": surv, "other": other,
             "kept": mean([r["cache_len"] / r["n_total"] for r in reqs]),
             "paged": mean([min(r["paged_tokens"], r["n_total"]) / r["n_total"] for r in reqs]),
             "max_hist": max([r["n_total"] for r in reqs], default=0),
@@ -68,13 +68,14 @@ def run_summary(root):
             "s_per_task": (sum(r["prefill_s"] + r["decode_s"] for r in reqs) / len(n_turns)) if reqs else float("nan")}
 
 
-rows = [r for r in (run_summary(d) for d in sys.argv[1:]) if r]
-max_t = max(len(r["surv"]) for r in rows)
-print("| run | tasks | " + " | ".join(f"after turn {k}" for k in range(max_t)) +
-      " | other | over 40K | kept | paged | max history | resets/requests | s/task |")
-print("|---" * (max_t + 9) + "|")
-for r in rows:
-    s = [f"{x:.2f}" for x in r["surv"]] + [""] * (max_t - len(r["surv"]))
-    print(f"| {r['run']} | {r['n']}{'' if r['scored'] else ' (unscored)'} | " + " | ".join(s) +
-          f" | {r['other']} | {r['overflow']} | {r['kept']:.2f} | {r['paged']:.2f} | {r['max_hist']} | "
-          f"{r['resets']}/{r['requests']} | {r['s_per_task']:.0f} |")
+if __name__ == "__main__":
+    rows = [r for r in (run_summary(d) for d in sys.argv[1:]) if r]
+    max_t = max(len(r["surv"]) for r in rows)
+    print("| run | tasks | " + " | ".join(f"after turn {k}" for k in range(max_t)) +
+          " | other | over 40K | kept | paged | max history | resets/requests | s/task |")
+    print("|---" * (max_t + 9) + "|")
+    for r in rows:
+        s = [f"{x:.2f}" for x in r["surv"]] + [""] * (max_t - len(r["surv"]))
+        print(f"| {r['run']} | {r['n']}{'' if r['scored'] else ' (unscored)'} | " + " | ".join(s) +
+              f" | {r['other']} | {r['overflow']} | {r['kept']:.2f} | {r['paged']:.2f} | {r['max_hist']} | "
+              f"{r['resets']}/{r['requests']} | {r['s_per_task']:.0f} |")
