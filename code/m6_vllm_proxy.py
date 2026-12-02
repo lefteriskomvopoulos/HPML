@@ -40,6 +40,8 @@ def upstream(method, path, body=None):
             return r.status, r.read()
     except urllib.error.HTTPError as e:
         return e.code, e.read()
+    except urllib.error.URLError as e:    # vllm not up yet (startup health checks) or gone
+        return 502, json.dumps({"object": "error", "message": f"upstream: {e.reason}", "code": 502}).encode()
 
 
 def log(rec):
@@ -68,6 +70,8 @@ class H(BaseHTTPRequestHandler):
             req["prompt"] += NO_THINK
         t0 = time.time()
         code, tb = upstream("POST", "/tokenize", json.dumps({"model": req.get("model"), "prompt": req["prompt"]}).encode())
+        if code != 200:
+            return self.send(code, tb)
         n = json.loads(tb)["count"]
         if n > a.max_model_len - 2:
             log({"t": t0, "prompt_tokens": n, "overflow": True})
