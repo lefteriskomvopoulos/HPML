@@ -94,6 +94,11 @@ code/
   m6_vllm.sbatch [KV]           anchor: the same tasks on vllm serve + the proxy (full cache, or another KV dtype)
   m6_report.py ROOT...          M6 tables (m6_tables.md, McNemar vs full cache) and figures (m6_turns.png,
                                 m6_frontier.png = accuracy vs blocks freed); needs matplotlib for the figures
+  setup_bcp_env.sh              BrowseComp-Plus, one time (CPU): ~/envs/bcp, decrypted queries, BM25 index, judge weights
+  m6_bcp_prep.py                decrypts the queries, builds the BM25 index (Lucene formula, k1 0.9, b 0.4)
+  m6_bcp_agent.py               search agent over /v1/completions (top-5 hits x 512 tokens, up to 32 searches, greedy)
+  m6_bcp_judge.py RUN...        Qwen3-32B-AWQ judge + summary (accuracy, completion, evidence recall after k searches)
+  m6_bcp.sbatch PRESS [RATIO]   agent on vllm (PRESS=vllm) or the kvpress server, then the judge, in one job
 results/
   run1/                         Python 3.9 crash (jobs 26360, 26363), then the first capacity run (jobs 26378, 26379)
   run2/                         BF16 capacity and load on Triton (jobs 26394-26396); E5M2 crash logs
@@ -146,6 +151,8 @@ for r in 0.5 0.75 0.875; do sbatch m6_bfcl.sbatch snapkv $r; sbatch m6_bfcl.sbat
 for r in 0.25; do sbatch m6_bfcl.sbatch snapkv $r; sbatch m6_bfcl.sbatch streaming_llm $r; done   # 1.33x
 LIMIT=200 sbatch m6_vllm.sbatch                             # anchor: vLLM, full cache, same ids (needs ~/envs/vllm)
 python m6_report.py results/m6/*__n200                      # tables + figures (needs matplotlib; run locally)
+# M6 BrowseComp-Plus: bash setup_bcp_env.sh once (Jupyter terminal), then the full-cache feasibility check
+LIMIT=50 sbatch m6_bcp.sbatch vllm                          # 50 of the 830 queries on vLLM + Qwen3-32B judge
 ```
 
 Before each new run, archive the previous one:
