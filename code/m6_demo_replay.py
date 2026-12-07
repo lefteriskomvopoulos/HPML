@@ -2,24 +2,31 @@
 
     cd code
     python3 m6_demo_replay.py ../results/run10/m6/multi_turn_long_context__streaming_llm__b5120__n200 \
-                              ../results/run10/m6/multi_turn_long_context__turn_aware__b5120__n200 --step
+                              ../results/run10/m6/multi_turn_long_context__turn_aware__b5120__n200 --step --pace 0.3
     python3 m6_demo_replay.py ../results/run10/m6/multi_turn_long_context__streaming_llm__b2560__n200 \
                               ../results/run10/m6/multi_turn_long_context__turn_aware__b2560__n200 \
                               --task multi_turn_long_context_142 --step
 
 Per turn: the user's request (the same on both sides), what each run did (tool calls, the size of each tool result,
-the reply) and BFCL's verdict for that turn. --step waits for Enter between turns, for a screen recording with a
-voice-over. Default task 145 at the 8x cap: in turn 1 the user asks to add "this one" (Zeta Corp, named in turn 0)
-to the watchlist; StreamingLLM, which deletes the oldest history first, adds ZOOM; M5 keeps the user's requests and
-adds ZETA. Plain Python 3.9+, standard library plus m6_turns.py (next to this file).
+the reply) and BFCL's verdict for that turn. For the two tasks M5 won (145 at 8x, 142 at 16x) it also prints short
+notes after the key turns (on-screen subtitles for a recording) and colours the key words: the right stock green,
+wrong guesses red, the user's reference ("this one", "that stock") yellow. The notes' memory pictures follow from
+each method's rule (what it deletes first); our logs do not record the deleted tokens themselves.
+
+Options: --step waits for Enter between turns (talk over it while recording); --pace S prints one line every S
+seconds; --turns 0,1 shows only those turns (the summary still covers all); --width defaults to the terminal's.
+Plain Python 3.9+, standard library plus m6_turns.py (next to this file).
 """
 import argparse
 import glob
 import itertools
 import json
 import os
+import re
+import shutil
 import sys
 import textwrap
+import time
 
 from m6_turns import first_fail
 
@@ -28,17 +35,68 @@ PRESS = {"none": "Full cache", "snapkv": "SnapKV", "streaming_llm": "StreamingLL
 RULE = {"none": "keeps everything", "snapkv": "keeps the tokens the current question attends to",
         "streaming_llm": "deletes the oldest history first",
         "turn_aware": "deletes old tool outputs first, keeps the user's requests"}
+# ANSI colour code -> words: 32 green = the right answer, 31 red = a wrong guess, 33 yellow = the user's reference
+HIGHLIGHT = {
+    "multi_turn_long_context_145": {"32": ["ZETA", "Zeta Corp", "12446"], "31": ["ZOOM", "12345"],
+                                    "33": ["this one", "latest order"]},
+    "multi_turn_long_context_142": {"32": ["ZETA", "Zeta Corp"], "31": ["ZM"], "33": ["that stock"]},
+}
+# Notes printed after a turn (task -> turn -> lines)
+NOTES = {
+    "multi_turn_long_context_145": {
+        0: ["The tool returned a long price history, longer than this conversation's whole memory cap.",
+            "StreamingLLM keeps only the newest tokens, the end of that price history: the question naming "
+            "Zeta Corp is deleted, and its reply already talks about ZOOM.",
+            "M5 deletes from the tool output instead and keeps the user's question.",
+            "   StreamingLLM keeps:  [tool list] .................................... [end of the price history]",
+            "   M5 keeps:            [tool list] [question: Zeta Corp] [part of the price history] [newest tokens]",
+            "BFCL grades actions, not wording: both called the right tool, so turn 0 counts as correct for both."],
+        1: ["\"This one\" means Zeta Corp from turn 0. StreamingLLM no longer has that question and adds ZOOM.",
+            "M5 still has it and adds ZETA. BFCL's checker fails StreamingLLM here, and one wrong turn fails the "
+            "whole task."],
+        2: ["StreamingLLM opens order 12345 without checking which order is the latest. M5 first looks up the order "
+            "history, then opens order 12446, and BFCL marks it correct.",
+            "BFCL stopped grading StreamingLLM at turn 1, so this turn is not scored for it."]},
+    "multi_turn_long_context_142": {
+        3: ["\"That stock\" was named earlier in the conversation. StreamingLLM deleted the oldest history, guesses "
+            "ZM and never places the order.",
+            "M5 kept the user's earlier requests and places the order for ZETA."]},
+}
 
 ap = argparse.ArgumentParser()
 ap.add_argument("left", help="BFCL run folder shown on the left")
 ap.add_argument("right", help="BFCL run folder shown on the right")
 ap.add_argument("--task", default="multi_turn_long_context_145")
 ap.add_argument("--step", action="store_true", help="wait for Enter between turns")
-ap.add_argument("--width", type=int, default=160, help="terminal width in characters")
+ap.add_argument("--pace", type=float, default=0.0, help="seconds between printed lines (0 = all at once)")
+ap.add_argument("--turns", default=None, help="turns to show, e.g. 0,1 (default: all)")
+ap.add_argument("--width", type=int, default=shutil.get_terminal_size((160, 40)).columns)
 ap.add_argument("--no-color", action="store_true")
 a = ap.parse_args()
-color = (lambda code, s: s) if a.no_color or not sys.stdout.isatty() else (lambda code, s: f"\033[{code}m{s}\033[0m")
+COLOR = not a.no_color and sys.stdout.isatty()
 W = (a.width - 3) // 2
+SHOW = None if a.turns is None else {int(t) for t in a.turns.split(",")}
+MARKS = HIGHLIGHT.get(a.task, {})
+
+
+def color(code, s):
+    return f"\033[{code}m{s}\033[0m" if COLOR else s
+
+
+def hl(s):
+    """Colour the task's key words (after padding, so the columns stay aligned)."""
+    if not COLOR:
+        return s
+    for code, words in MARKS.items():
+        for w in words:
+            s = re.sub(rf"\b{re.escape(w)}\b", lambda m: f"\033[1;{code}m{m.group(0)}\033[0m", s)
+    return s
+
+
+def out(line=""):
+    print(line, flush=True)
+    if a.pace:
+        time.sleep(a.pace)
 
 
 def entry(run, kind):
@@ -78,16 +136,16 @@ def load(run):
 
 def describe(msgs):
     """One line per action: tool calls as BFCL decoded them, tool result sizes, the text reply."""
-    out = []
+    lines = []
     for m in msgs:
         role, content = m.get("role"), str(m.get("content") or "")
         if role == "handler_log" and m.get("model_response_decoded"):
-            out.append("calls " + ", ".join(str(c) for c in m["model_response_decoded"]))
+            lines.append("calls " + ", ".join(str(c) for c in m["model_response_decoded"]))
         elif role == "tool":
-            out.append(f"tool returns {len(content):,} characters")
+            lines.append(f"tool returns {len(content):,} characters")
         elif role == "assistant" and content and "<tool_call>" not in content:
-            out.append("says: " + " ".join(content.split())[:280])
-    return out or ["(no action)"]
+            lines.append("says: " + " ".join(content.split())[:280])
+    return lines or ["(no action)"]
 
 
 def column(lines):
@@ -103,26 +161,31 @@ def verdict(run, t):
 
 
 L, R = load(a.left), load(a.right)
-print(color("1", f"Task {a.task}: same model (Qwen3-8B), same memory cap; only the deletion rule differs"))
+out(color("1", f"Replay of our saved BFCL runs, task {a.task}"))
+out("Same model (Qwen3-8B), same task, same memory cap per conversation. Only the deletion rule differs.")
 for side, run in (("LEFT ", L), ("RIGHT", R)):
-    print(f"{side}  {run['name']}, {run['cap']}: {run['rule']}")
-print()
+    out(f"{side}  {run['name']}, {run['cap']}: {run['rule']}")
 n = max(len(L["turns"]), len(R["turns"]))
-for t in range(n):
+shown = [t for t in range(n) if SHOW is None or t in SHOW]
+for t in shown:
     query = L["turns"][t][0] if t < len(L["turns"]) else R["turns"][t][0]
-    print("-" * a.width)
-    print(color("1", f"Turn {t}, user: ") + " ".join(str(m.get("content", "")) for m in query))
-    print(color("2", L["name"].ljust(W)) + " | " + color("2", R["name"]))
+    out("-" * a.width)
+    for i, w in enumerate(textwrap.wrap(" ".join(str(m.get("content", "")) for m in query), a.width - 16) or [""]):
+        out((color("1", f"Turn {t}, user: ") if i == 0 else " " * 15) + hl(w))
+    out(color("2", L["name"].ljust(W)) + " | " + color("2", R["name"]))
     left = describe(L["turns"][t][1]) if t < len(L["turns"]) else []
     right = describe(R["turns"][t][1]) if t < len(R["turns"]) else []
     for x, y in itertools.zip_longest(column(left), column(right), fillvalue=""):
-        print(x.ljust(W) + " | " + y)
+        out(hl(x.ljust(W)) + " | " + hl(y))
     (cl, vl), (cr, vr) = verdict(L, t), verdict(R, t)
     for x, y in itertools.zip_longest(textwrap.wrap(vl, W), textwrap.wrap(vr, W), fillvalue=""):
-        print(color(cl, x.ljust(W)) + " | " + color(cr, y))
-    if a.step and t < n - 1:
+        out(color(cl, x.ljust(W)) + " | " + color(cr, y))
+    for note in NOTES.get(a.task, {}).get(t, []):
+        for i, w in enumerate(textwrap.wrap(note, a.width - 2) if not note.startswith("   ") else [note]):
+            out(color("36", ("> " if i == 0 else "  ") + w))
+    if a.step and t != shown[-1]:
         input(color("2", "[Enter] next turn"))
-print("-" * a.width)
+out("-" * a.width)
 for run in (L, R):
     result = "all turns correct" if run["fail"] is None else f"failed at turn {run['fail']}"
-    print(color("1", f"{run['name']}: {result}"))
+    out(color("1", f"{run['name']}: {result}"))
