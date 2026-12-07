@@ -13,14 +13,20 @@
 #   sbatch m6_vllm.sbatch [KV_DTYPE] [CATEGORY]
 #   LIMIT=200 sbatch m6_vllm.sbatch                 # BF16 cache, multi_turn_long_context, same 200 ids as m6_bfcl
 #   VLLM_ARGS="..." LIMIT=200 sbatch m6_vllm.sbatch fp8   # e.g. an FP8 cache (M4), extra vllm serve flags in VLLM_ARGS
-# Env: LIMIT (default 50), THREADS (default 8; vLLM batches them), MAXGEN (1024, as on the kvpress server).
+#   VLLM_ATTENTION_BACKEND=TRITON_ATTN LIMIT=50 sbatch m6_vllm.sbatch fp8_e5m2     # M1's E5M2 cache (patched env)
+#   VENV=/scratch/$USER/envs/vllm_fi VLLM_ATTENTION_BACKEND=FLASHINFER LIMIT=50 sbatch m6_vllm.sbatch fp8
+#   ... SUFFIX=_calib VLLM_ARGS="--calculate-kv-scales" ... sbatch m6_vllm.sbatch fp8   # M4: E4M3, scales from data
+# Env: LIMIT (default 50), THREADS (default 8; vLLM batches them), MAXGEN (1024, as on the kvpress server),
+# VENV (vLLM env, default ~/envs/vllm; sources its cuda_env.sh if there, see setup_flashinfer_env.sh),
+# SUFFIX (added to the run name, e.g. _calib, so runs with other VLLM_ARGS get their own folder).
 # Needs ~/envs/vllm (setup_vllm_env.sbatch) and ~/envs/bfcl.
 set -e -o pipefail
 cd "$SLURM_SUBMIT_DIR"
 if [ -d "/scratch/$USER" ]; then export HF_HOME=/scratch/$USER/hf_cache; else export HF_HOME=$HOME/hf_cache; fi
 KV=${1:-auto}; CAT=${2:-multi_turn_long_context}
 LIMIT=${LIMIT:-50}; THREADS=${THREADS:-8}; MAXGEN=${MAXGEN:-1024}; PORT=1053; VPORT=8000
-TAG=${CAT}__vllm_${KV}__n${LIMIT}
+TAG=${CAT}__vllm_${KV}${SUFFIX:-}__n${LIMIT}
+VENV=${VENV:-$HOME/envs/vllm}
 export LOCAL_SERVER_ENDPOINT=localhost LOCAL_SERVER_PORT=$PORT
 export BFCL_PROJECT_ROOT=$PWD/results/m6/$TAG
 mkdir -p logs $BFCL_PROJECT_ROOT
@@ -37,7 +43,9 @@ pick = sorted({round(i * (len(ids) - 1) / max(n - 1, 1)) for i in range(min(n, l
 print(json.dumps({cat: [ids[i] for i in pick]}))
 EOF
 
-( source ~/envs/vllm/bin/activate
+( source $VENV/bin/activate
+  [ -f $VENV/cuda_env.sh ] && source $VENV/cuda_env.sh
+  echo "VENV=$VENV VLLM_ATTENTION_BACKEND=${VLLM_ATTENTION_BACKEND:-default} CUDA_HOME=${CUDA_HOME:-none}"
   exec vllm serve Qwen/Qwen3-8B --dtype bfloat16 --kv-cache-dtype $KV --max-model-len 40960 \
        --gpu-memory-utilization 0.90 --seed 0 --port $VPORT ${VLLM_ARGS:-} ) > logs/m6_vllm_server_${TAG}_${SLURM_JOB_ID}.log 2>&1 &
 SERVER=$!
