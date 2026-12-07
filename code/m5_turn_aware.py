@@ -13,16 +13,20 @@ ctx.n_keep cache slots are left. Tiers, evicted first to last ("old" = before th
 
     0  tool outputs, old turns
     1  assistant messages (tool calls, replies), old turns
-    2  user queries, old turns        (+ the first M5_STUB_BLOCKS blocks of every tool output, if set)
-    3  tool outputs, recent turns
+    2  tool outputs, recent turns
+    3  user queries, old turns        (+ the first M5_STUB_BLOCKS blocks of every tool output, if set)
     4  assistant messages, recent turns
     5  system prompt (instructions + tool definitions)
     6  user queries, recent turns
-    -  the protected tail (positions >= ctx.protect_from): never evicted
+    -  the protected tail (positions >= ctx.protect_from) and, in the server's budget mode, the shared system prompt
+       (positions < ctx.protect_head): never evicted
 
-The target is the server's global one (ratio 0.5 = keep half of all tokens seen so far), so turn-aware is compared
-with SnapKV and StreamingLLM at the same cache size. While old tool outputs suffice, only tier 0 is touched; at
-high ratios the rule has to reach recent turns or the system prompt, and the per-step "m5" log line says when.
+Old user queries rank above tool outputs: they are a few dozen tokens each but name the files and objects that later
+turns refer to ("move it"). The first BFCL probe (2x, global target) lost the turn-0 query and then used a wrong file.
+
+The target is the server's (global ratio, or a per-session budget), so turn-aware is compared with SnapKV and
+StreamingLLM at the same cache size. While old tool outputs suffice, only tier 0 is touched; under a tight target
+the rule has to reach recent turns or the system prompt, and the per-step "m5" log line says when.
 
 Exactly n_keep slots: whole blocks are dropped in order, and the remainder (< 16 tokens) comes from the next block in
 line, which is then the first to go at the next step, so the rule leaves at most one block partly used. The choice
@@ -45,7 +49,8 @@ import torch
 
 PROTECTED = 99
 BIG = 1 << 24                       # sort key = tier * BIG + position (positions stay below 40,960)
-TIERS = ["old_tool", "old_assistant", "old_user_or_stub", "recent_tool", "recent_assistant", "system", "recent_user"]
+TIERS = ["old_tool", "old_assistant", "recent_tool", "old_user_or_stub", "recent_assistant", "system", "recent_user"]
+STUB_TIER = TIERS.index("old_user_or_stub")
 
 
 class TurnAwarePolicy:
@@ -61,11 +66,11 @@ class TurnAwarePolicy:
         old = seg["turn"] >= 0 and current - seg["turn"] >= self.recent
         kind = seg["kind"]
         if kind == "tool":
-            return 0 if old else 3
+            return 0 if old else 2
         if kind == "assistant":
             return 1 if old else 4
         if kind == "user":
-            return 2 if old else 6
+            return 3 if old else 6
         if kind == "system":
             return 5
         return PROTECTED            # the generation prompt at the end
@@ -83,8 +88,9 @@ class TurnAwarePolicy:
         tier = torch.where(found, seg_tier[sic], torch.full_like(p, 5))
         if self.stub:
             stub = found & seg_tool[sic] & (p - starts[sic] < self.stub * ctx.block)
-            tier = torch.where(stub, tier.clamp(min=2), tier)
-        tier = torch.where(p >= ctx.protect_from, torch.full_like(tier, PROTECTED), tier)
+            tier = torch.where(stub, tier.clamp(min=STUB_TIER), tier)
+        protected = (p >= ctx.protect_from) | (p < getattr(ctx, "protect_head", 0))
+        tier = torch.where(protected, torch.full_like(tier, PROTECTED), tier)
 
         # A block is as important as its most important token; within a tier, older blocks go first.
         blk = torch.div(p, ctx.block, rounding_mode="floor")
@@ -137,11 +143,16 @@ if __name__ == "__main__":
             start += n
         return segs, start
 
-    def make_ctx(segs, n_total, ratio, block=16, protect_tail=64):
+    def make_ctx(segs, n_total, ratio=0.0, block=16, protect_tail=64, budget=0):
         c = Ctx()
         c.n_total, c.block, c.segments, c.layer = n_total, block, segs, 0
         c.protect_from = max(n_total - protect_tail, 0)
-        c.n_keep = max(math.ceil((1 - ratio) * n_total), n_total - c.protect_from)   # as the server computes it
+        if budget:      # as the server computes it, in budget mode and with the global ratio
+            c.protect_head = min(segs[0]["end"] if segs[0]["kind"] == "system" else 0, c.protect_from)
+            c.n_keep = min(n_total, c.protect_head + max(budget, n_total - c.protect_from))
+        else:
+            c.protect_head = 0
+            c.n_keep = max(math.ceil((1 - ratio) * n_total), n_total - c.protect_from)
         return c
 
     def check(pol, p, c, label):
@@ -149,7 +160,8 @@ if __name__ == "__main__":
         assert keep.numel() == c.n_keep, "wrong number of slots kept"
         assert bool((keep[1:] > keep[:-1]).all()), "kept slots not ascending"
         kept_pos = p[keep]
-        assert bool(torch.isin(p[p >= c.protect_from], kept_pos).all()), "a protected slot was dropped"
+        assert bool(torch.isin(p[(p >= c.protect_from) | (p < c.protect_head)], kept_pos).all()), \
+            "a protected slot was dropped"
         blk, kept = p // c.block, torch.zeros_like(p, dtype=torch.bool)
         kept[keep] = True
         partial = sum(1 for b in blk.unique() if kept[blk == b].any() and not kept[blk == b].all())
@@ -169,10 +181,17 @@ if __name__ == "__main__":
     for r in (0.5, 0.75):
         _, st = check(pol, p, make_ctx(segs, n, r), f"step 1, ratio {r}")
         assert st["deepest"] == "old_tool"
-    # 8x: all old blocks go, then the oldest blocks of the current turn's tool output; never the system prompt or the
-    # current query (a few old-tool tokens stay: they share a block with the current query)
+    # 8x: old tool outputs and assistant messages go, then the oldest blocks of the current turn's tool output; never
+    # the old queries, the system prompt or the current query (a few old-tool tokens stay: they share a block with
+    # a query)
     _, st = check(pol, p, make_ctx(segs, n, 0.875), "step 1, ratio 0.875")
-    assert st["deepest"] == "recent_tool" and st["dropped"]["system"] == 0 and st["dropped"]["recent_user"] == 0
+    d = st["dropped"]
+    assert st["deepest"] == "recent_tool" and d["old_user_or_stub"] == d["system"] == d["recent_user"] == 0
+
+    # budget mode: the system prompt is shared and never evicted, even when the budget is tighter than 8x
+    for b in (5000, 1500):
+        _, st = check(pol, p, make_ctx(segs, n, budget=b), f"step 1, budget {b}")
+        assert st["dropped"]["system"] == 0
 
     # 2. next step on the already compressed cache (2x): the old generation prompt is cropped, two new messages arrive
     keep, _ = pol.keep_indices(p, make_ctx(segs, n, 0.5))

@@ -37,7 +37,9 @@ for d in a.runs:
     if parts[1].startswith("vllm_"):
         r["press"], r["ratio"], r["name"] = parts[1], 0.0, f"vLLM ({parts[1][5:]}), full cache"
     else:
-        r["press"], r["ratio"] = parts[1], float(parts[2][1:])
+        # budget runs (b<tokens>): compression = context / budget, stored as the equivalent ratio
+        r["press"] = parts[1]
+        r["ratio"] = 1 - int(parts[2][1:]) / 40960 if parts[2].startswith("b") else float(parts[2][1:])
         r["name"] = PRESS_NAME.get(r["press"], r["press"])
     r["passed"] = {i for i, t in r["fail_turn"].items() if t is None}
     r["acc"] = len(r["passed"]) / r["n"]

@@ -10,6 +10,12 @@ compressed as the conversation grows, and keeps that cache between requests:
     resets the cache. Run BFCL with --num-threads 1.
   - Global target. After each prefill the cache is cut to ceil((1 - ratio) x tokens seen so far), so "ratio 0.5" means
     2x for the whole history, not 2x applied again on every step (which would shrink old turns geometrically).
+  - Budget mode (--budget N, replaces --ratio): how a paged server with prefix caching would run many sessions. The
+    leading system message (instructions + tool definitions) is the same for every session of an agent, so it is
+    stored once and shared: it is never evicted and does not count. A session is compressed only once its own tokens
+    pass N, and then back to N, so N fixes the memory per session and with it the sessions per GPU:
+    N = 20480 / 10240 / 5120 is 2x / 4x / 8x of the 40,960-token context. (Under the global target, compression
+    starts at the first request, when the cache is only the tool definitions and the query.)
   - Positions. Every cache slot keeps its original token position (per layer and KV head; SnapKV keeps different
     tokens per head). New tokens get RoPE positions that continue the original sequence, not the compressed length.
     The positions also give the paged footprint: the 16-token blocks of the original sequence that still hold a kept
@@ -54,6 +60,9 @@ ap.add_argument("--model", default="Qwen/Qwen3-8B")
 ap.add_argument("--served-name", default=None, help="model id reported by /v1/models (default: --model)")
 ap.add_argument("--press", default="none", choices=["none", "snapkv", "streaming_llm", "turn_aware"])
 ap.add_argument("--ratio", type=float, default=0.0, help="fraction of the history evicted (0.5/0.75/0.875 = 2x/4x/8x)")
+ap.add_argument("--budget", type=int, default=0,
+                help="budget mode (replaces --ratio): tokens per session, not counting the shared system prompt; "
+                     "20480/10240/5120 = 2x/4x/8x of the context. 0 = off")
 ap.add_argument("--window", type=int, default=64, help="SnapKV observation window (tokens)")
 ap.add_argument("--kernel", type=int, default=5, help="SnapKV pooling kernel")
 ap.add_argument("--n-sink", type=int, default=4, help="StreamingLLM sink tokens")
@@ -109,6 +118,14 @@ def segments(ids):
     return segs
 
 
+def system_end(ids):
+    """End (exclusive, as in segments()) of the leading system message, 0 if the prompt does not start with one."""
+    if not ids or ids[0] != IM_START or not tok.decode(ids[1:3]).startswith("system"):
+        return 0
+    j = ids.index(IM_END) if IM_END in ids else len(ids)
+    return min(j + 2, len(ids))
+
+
 class Policy:
     """Which cache slots to keep, called once per layer at the end of a compressing prefill.
 
@@ -118,6 +135,7 @@ class Policy:
       keys/values  (1, num_kv_heads, L, head_dim), the whole cache of this layer including the new tokens
       pos          (num_kv_heads, L), original token position of every slot
       ctx          n_keep, n_total (tokens seen), protect_from (positions >= this MUST be kept), block,
+                   protect_head (positions < this MUST be kept: the shared system prompt in budget mode, else 0),
                    segments (from segments(): the chat messages of the full prompt in original positions), layer
     """
 
@@ -133,7 +151,7 @@ class ScorePolicy(Policy):
 
     def select(self, module, hidden_states, keys, values, kwargs, pos, ctx):
         s = self.scores(module, hidden_states, keys, values, kwargs, pos, ctx).float()
-        s = s.masked_fill(pos >= ctx.protect_from, float("inf"))
+        s = s.masked_fill((pos >= ctx.protect_from) | (pos < ctx.protect_head), float("inf"))
         return s.topk(ctx.n_keep, dim=-1).indices.sort(dim=-1).values
 
 
@@ -234,12 +252,17 @@ def complete(prompt, max_tokens, stop_ids, skip_special):
 
     cache_len = S.pos[0].shape[1]
     protect_from = max(n_total - max(a.protect_tail, len(suffix)), 0)
-    n_keep = max(math.ceil((1 - a.ratio) * n_total), n_total - protect_from)    # never below the protected tail
+    if a.budget:      # budget mode: shared system prompt kept and not counted; the rest capped at --budget
+        shared = min(system_end(ids), protect_from)
+        n_keep = min(n_total, shared + max(a.budget, n_total - protect_from))
+    else:
+        shared = 0
+        n_keep = max(math.ceil((1 - a.ratio) * n_total), n_total - protect_from)    # never below the protected tail
     # SnapKV needs more new tokens than its window; a shorter step is compressed at the next one (target is global)
     S.policy_on = (policy is not None and n_keep < cache_len
                    and (len(delta) > a.window or not isinstance(policy, SnapKVPolicy)))
     ctx.n_keep, ctx.n_total, ctx.block = n_keep, n_total, a.block
-    ctx.protect_from = protect_from
+    ctx.protect_from, ctx.protect_head = protect_from, shared
     ctx.segments = segments(ids + suffix) if S.policy_on else None
     if a.device == "cuda":
         torch.cuda.reset_peak_memory_stats()
@@ -269,7 +292,7 @@ def complete(prompt, max_tokens, stop_ids, skip_special):
     text = tok.decode(gen, skip_special_tokens=skip_special)
     rec = {"t": round(t0, 2), "prompt_tokens": len(ids), "reused": p, "prefilled": len(delta), "reset": reset,
            "n_total": n_total, "target": n_keep if policy else n_total, "cache_len": kept, "compressed": compressed,
-           "paged_tokens": paged_blocks * a.block, "gen_tokens": len(gen), "finish": finish,
+           "paged_tokens": paged_blocks * a.block, "shared_tokens": shared, "gen_tokens": len(gen), "finish": finish,
            "prefill_s": round(t1 - t0, 3), "decode_s": round(t2 - t1, 3),
            "peak_gib": round(torch.cuda.max_memory_allocated() / 2**30, 2) if a.device == "cuda" else None}
     if a.log:
@@ -315,5 +338,6 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
-print(f"m6 server: model={a.model} press={a.press} ratio={a.ratio} think={a.think} port={a.port}", flush=True)
+print(f"m6 server: model={a.model} press={a.press} ratio={a.ratio} budget={a.budget} think={a.think} port={a.port}",
+      flush=True)
 HTTPServer(("0.0.0.0", a.port), Handler).serve_forever()

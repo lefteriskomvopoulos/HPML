@@ -13,6 +13,8 @@
 #   sbatch m6_bfcl.sbatch none 0                  # full cache, same server (the baseline for this sweep)
 #   sbatch m6_bfcl.sbatch snapkv 0.5              # 2x; 0.75 = 4x, 0.875 = 8x
 #   PRESS: none | snapkv | streaming_llm | turn_aware (M5, needs m5_turn_aware.py next to the server)
+#   sbatch m6_bfcl.sbatch snapkv b5120            # budget mode: "b" + tokens per session, system prompt shared
+#                                                 # (b20480 / b10240 / b5120 = 2x / 4x / 8x), see the server docstring
 # Default category multi_turn_long_context: base never fills even the BF16 pool (M2).
 # Env: LIMIT (tasks, evenly spaced over the category, default 50; same ids in every job), PORT, MAXGEN.
 # BFCL skips tasks that already have a result, so a job that hits the time limit is resumed by resubmitting it.
@@ -23,12 +25,13 @@ cd "$SLURM_SUBMIT_DIR"
 if [ -d "/scratch/$USER" ]; then export HF_HOME=/scratch/$USER/hf_cache; else export HF_HOME=$HOME/hf_cache; fi
 PRESS=${1:-none}; RATIO=${2:-0}; CAT=${3:-multi_turn_long_context}
 LIMIT=${LIMIT:-50}; PORT=${PORT:-1053}; MAXGEN=${MAXGEN:-1024}
-TAG=${CAT}__${PRESS}__r${RATIO}__n${LIMIT}
+if [[ $RATIO == b* ]]; then MODE="--budget ${RATIO#b}"; TAG=${CAT}__${PRESS}__${RATIO}__n${LIMIT}
+else MODE="--ratio $RATIO"; TAG=${CAT}__${PRESS}__r${RATIO}__n${LIMIT}; fi
 export LOCAL_SERVER_ENDPOINT=localhost LOCAL_SERVER_PORT=$PORT
 export BFCL_PROJECT_ROOT=$PWD/results/m6/$TAG
 mkdir -p logs $BFCL_PROJECT_ROOT
 nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader
-echo "press=$PRESS ratio=$RATIO category=$CAT limit=$LIMIT maxgen=$MAXGEN -> $BFCL_PROJECT_ROOT"
+echo "press=$PRESS ratio/budget=$RATIO category=$CAT limit=$LIMIT maxgen=$MAXGEN -> $BFCL_PROJECT_ROOT"
 
 # The task subset: LIMIT evenly spaced ids, written where BFCL's --run-ids looks for them
 ~/envs/bfcl/bin/python - $CAT $LIMIT > $BFCL_PROJECT_ROOT/test_case_ids_to_generate.json <<'EOF'
@@ -42,7 +45,7 @@ EOF
 
 ( source ~/envs/kvpress/bin/activate
   exec python -u m6_kvpress_server.py --model Qwen/Qwen3-8B --served-name Qwen/Qwen3-8B --press $PRESS \
-       --ratio $RATIO --max-gen $MAXGEN --port $PORT --log $BFCL_PROJECT_ROOT/server_requests.jsonl ) \
+       $MODE --max-gen $MAXGEN --port $PORT --log $BFCL_PROJECT_ROOT/server_requests.jsonl ) \
   > logs/m6_server_${TAG}_${SLURM_JOB_ID}.log 2>&1 &
 SERVER=$!
 trap "kill $SERVER 2>/dev/null" EXIT
