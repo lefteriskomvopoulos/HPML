@@ -23,6 +23,10 @@ compressed as the conversation grows, and keeps that cache between requests:
   - Protected tail. The last --protect-tail tokens of each prompt are never evicted (SnapKV's observation window).
     The generated tokens and the injected empty think block sit after them, so dropping them before the next request
     is a plain crop.
+  - FP8 cache (--fp8-cache): every key and value is rounded to FP8 E4M3 when it is stored (scale 1.0, saturating at
+    +-448, as vLLM's --kv-cache-dtype fp8 stores them without calibration) and kept as BF16, so attention, eviction
+    and the next steps all see the rounded values. This tests accuracy with eviction and FP8 together; it does not
+    save memory here (a real FP8 cache halves the bytes per token, measured in M1).
 
 --press:
   none           full cache (the baseline; same server, so the only difference is the cache)
@@ -68,6 +72,7 @@ ap.add_argument("--kernel", type=int, default=5, help="SnapKV pooling kernel")
 ap.add_argument("--n-sink", type=int, default=4, help="StreamingLLM sink tokens")
 ap.add_argument("--protect-tail", type=int, default=64, help="last N prompt tokens are never evicted")
 ap.add_argument("--block", type=int, default=16, help="vLLM block size, for the paged footprint")
+ap.add_argument("--fp8-cache", action="store_true", help="round stored keys/values to FP8 E4M3 (see docstring)")
 ap.add_argument("--think", action="store_true", help="leave thinking on (default: off, see docstring)")
 ap.add_argument("--max-gen", type=int, default=1024, help="cap on new tokens per call, below BFCL's max_tokens")
 ap.add_argument("--max-model-len", type=int, default=40960,
@@ -173,10 +178,25 @@ class Ctx:
     pass
 
 
+FP8_MAX = torch.finfo(torch.float8_e4m3fn).max      # 448
+
+
+def fp8_round(x):
+    """Round to FP8 E4M3 and back, scale 1.0, saturating (a plain cast would turn values past +-448 into NaN)."""
+    return x.clamp(-FP8_MAX, FP8_MAX).to(torch.float8_e4m3fn).to(x.dtype)
+
+
+class FP8Cache(DynamicCache):
+    """DynamicCache whose stored keys/values are rounded to FP8 E4M3. The model calls update() with each step's new
+    keys/values before attention, so the current tokens are rounded too, as in a real FP8 cache."""
+    def update(self, key_states, value_states, *args, **kwargs):
+        return super().update(fp8_round(key_states), fp8_round(value_states), *args, **kwargs)
+
+
 class Session:
     def __init__(self):
         self.ids = []        # prompt tokens behind the cache (without the think block or generated tokens)
-        self.cache = DynamicCache()
+        self.cache = FP8Cache() if a.fp8_cache else DynamicCache()
         self.pos = [torch.empty(0, dtype=torch.long, device=a.device)] * len(layers)   # per layer, (H, L) once filled
         self.policy_on = False
 

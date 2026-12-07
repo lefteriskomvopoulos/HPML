@@ -1,7 +1,8 @@
 """M6: report table (markdown) and figures from the BFCL runs of m6_bfcl.sbatch / m6_vllm.sbatch.
     python m6_report.py results/m6/*__n200 [--out DIR]
 One run folder per press and ratio (<category>__<press>__r<ratio>__n<N>, or <category>__vllm_<kv>__n<N>), all on
-the same task ids. Every run is compared task by task with the full-cache kvpress run (press none): b = tasks only
+the same task ids. A press ending in _fp8 is the kvpress server with --fp8-cache (FP8 rounding simulated; its
+sessions/A100 use the FP8 pool, 2x). Every run is compared task by task with the full-cache kvpress run (press none): b = tasks only
 the full cache solves, c = tasks only this run solves, p = exact McNemar test (two-sided binomial on b + c).
 +- is one standard error (binomial). freed = 1 - paged: the share of 16-token blocks vLLM could actually free.
 sessions/A100 = how many sessions fit in the KV pool at their peak (see sessions_per_gpu below).
@@ -47,9 +48,11 @@ for d in a.runs:
         r["press"], r["ratio"], r["name"] = parts[1], 0.0, f"vLLM {r['kv']}, full cache"
     else:
         # budget runs (b<tokens>): compression = context / budget, stored as the equivalent ratio
+        # <press>_fp8 = kvpress server with --fp8-cache (FP8 E4M3 rounding simulated): its own rows and markers
         r["press"] = parts[1]
         r["ratio"] = 1 - int(parts[2][1:]) / 40960 if parts[2].startswith("b") else float(parts[2][1:])
-        r["name"] = PRESS_NAME.get(r["press"], r["press"])
+        p0 = r["press"].removesuffix("_fp8")
+        r["name"] = PRESS_NAME.get(p0, p0) + (" + FP8 E4M3 (simulated)" if p0 != r["press"] else "")
     r["passed"] = {i for i, t in r["fail_turn"].items() if t is None}
     r["acc"] = len(r["passed"]) / r["n"]
     runs.append(r)
@@ -57,7 +60,9 @@ max_t = max(len(r["surv"]) for r in runs)
 for r in runs:    # a run whose longest task has fewer turns: survival stays at its last value
     r["surv"] += [r["surv"][-1]] * (max_t - len(r["surv"]))
 order = {"none": 0, "snapkv": 1, "streaming_llm": 2, "turn_aware": 3}
-runs.sort(key=lambda r: (r["press"].startswith("vllm"), order.get(r["press"], 9), r["ratio"]))
+is_fp8 = lambda r: r["press"].startswith("vllm_fp8") or r["press"].endswith("_fp8")
+runs.sort(key=lambda r: (r["press"].startswith("vllm"), order.get(r["press"].removesuffix("_fp8"), 9),
+                         r["press"].endswith("_fp8"), r["ratio"]))
 base = next((r for r in runs if r["press"] == "none"), None)
 mean = lambda xs: sum(xs) / len(xs) if xs else float("nan")
 
@@ -94,11 +99,11 @@ SH = mean([s[0] for r in runs if r["budget"] for s in r["S"]]) if any(r["budget"
 full_own = mean([s[1] for s in base["S"]]) - SH if base else float("nan")
 nothing_shared = a.pool / (full_own + SH)
 for r in runs:
-    if r["press"] == "none" or r["press"].startswith("vllm"):
-        pool = a.pool * (2 if r["press"].startswith("vllm_fp8") else 1)
+    pool = a.pool * (2 if is_fp8(r) else 1)
+    if r["press"] in ("none", "none_fp8") or r["press"].startswith("vllm"):
         r["spg"] = (pool - SH) / full_own
     else:
-        r["spg"] = (a.pool - mean([s[0] for s in r["S"]])) / mean([s[2] for s in r["S"]])
+        r["spg"] = (pool - mean([s[0] for s in r["S"]])) / mean([s[2] for s in r["S"]])
 
 
 def mcnemar(b, c):
@@ -234,6 +239,13 @@ for i, r in enumerate(vl):
     ax.plot([r["spg"]], [r["acc"]], marker="D", color=MUTED, markersize=6, linestyle="none", markerfacecolor="none",
             markeredgewidth=1.5, label="vLLM, full cache" if i == 0 else None, zorder=3)
     ax.annotate(r["kv"], (r["spg"], r["acc"]), textcoords="offset points", xytext=(6, -9), fontsize=7, color=MUTED)
+fs = [r for r in runs if r["press"].endswith("_fp8")]     # simulated FP8 on the kvpress server: hollow, press colour
+for r in fs:
+    p0 = r["press"].removesuffix("_fp8")
+    ax.plot([r["spg"]], [r["acc"]], marker=MARK.get(p0, "o"), color=HUE.get(p0, INK), markersize=7, linestyle="none",
+            markerfacecolor="none", markeredgewidth=1.5, label=r["name"], zorder=3)
+    ax.annotate(label(r["ratio"]) + " + FP8", (r["spg"], r["acc"]), textcoords="offset points", xytext=(6, 3),
+                fontsize=7, color=MUTED)
 ax.set_xlabel(f"sessions per A100 40GB (KV pool {a.pool:,} tokens in BF16, 2x in FP8)")
 ax.set_ylabel("BFCL multi-turn accuracy")
 ax.yaxis.set_major_formatter(matplotlib.ticker.PercentFormatter(1.0))
