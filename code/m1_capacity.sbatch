@@ -22,7 +22,7 @@
 set -e -o pipefail
 cd "$SLURM_SUBMIT_DIR"
 source ${VENV:-$HOME/envs/vllm}/bin/activate
-F=${VENV:-$HOME/envs/vllm}/cuda_env.sh; [ -f $F ] && source $F && echo "CUDA_HOME=$CUDA_HOME (pip nvcc, FlashInfer JIT)"
+F=${VENV:-$HOME/envs/vllm}/cuda_env.sh; [ -f $F ] && source $F && echo "CUDA_HOME=$CUDA_HOME (NVIDIA redist nvcc, FlashInfer JIT)"
 if [ -d "/scratch/$USER" ]; then export HF_HOME=/scratch/$USER/hf_cache; else export HF_HOME=$HOME/hf_cache; fi
 mkdir -p logs results
 
