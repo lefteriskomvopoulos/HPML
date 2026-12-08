@@ -1,17 +1,18 @@
 """M6 demo: replay one BFCL task from two saved runs side by side. No GPU and no model: it only reads results.
 
     cd code
+    python3 m6_demo_replay.py ../results/run11/m6/multi_turn_long_context__streaming_llm__b1706__n200 \
+                              ../results/run11/m6/multi_turn_long_context__turn_aware__b1706__n200 \
+                              --task multi_turn_long_context_142 --turns 2,3 --step --pace 0.3
     python3 m6_demo_replay.py ../results/run10/m6/multi_turn_long_context__streaming_llm__b5120__n200 \
                               ../results/run10/m6/multi_turn_long_context__turn_aware__b5120__n200 --step --pace 0.3
-    python3 m6_demo_replay.py ../results/run10/m6/multi_turn_long_context__streaming_llm__b2560__n200 \
-                              ../results/run10/m6/multi_turn_long_context__turn_aware__b2560__n200 \
-                              --task multi_turn_long_context_142 --step
 
 Per turn: the user's request (the same on both sides), what each run did (tool calls, the size of each tool result,
-the reply) and BFCL's verdict for that turn. For the two tasks M5 won (145 at 8x, 142 at 16x) it also prints short
+the reply) and BFCL's verdict for that turn. For tasks M5 won (142 at 16x and 24x, 145 at 8x) it also prints short
 notes after the key turns (on-screen subtitles for a recording) and colours the key words: the right stock green,
-wrong guesses red, the user's reference ("this one", "that stock") yellow. The notes' memory pictures follow from
-each method's rule (what it deletes first); our logs do not record the deleted tokens themselves.
+wrong guesses red, the user's reference ("this one", "that stock") yellow. Notes are keyed by task, or by
+task@cap when a cap needs its own (142 at 24x). The notes' memory pictures follow from each method's rule (what it
+deletes first); our logs do not record the deleted tokens themselves.
 
 Options: --step waits for Enter between turns (talk over it while recording); --pace S prints one line every S
 seconds; --turns 0,1 shows only those turns (the summary still covers all); --width defaults to the terminal's.
@@ -39,9 +40,9 @@ RULE = {"none": "keeps everything", "snapkv": "keeps the tokens the current ques
 HIGHLIGHT = {
     "multi_turn_long_context_145": {"32": ["ZETA", "Zeta Corp", "12446"], "31": ["ZOOM", "12345"],
                                     "33": ["this one", "latest order"]},
-    "multi_turn_long_context_142": {"32": ["ZETA", "Zeta Corp"], "31": ["ZM"], "33": ["that stock"]},
+    "multi_turn_long_context_142": {"32": ["ZETA", "Zeta Corp"], "31": ["ZM", "stock symbol"], "33": ["that stock"]},
 }
-# Notes printed after a turn (task -> turn -> lines)
+# Notes printed after a turn (task, or task@cap for one cap only -> turn -> lines)
 NOTES = {
     "multi_turn_long_context_145": {
         0: ["The tool returned a long price history, longer than this conversation's whole memory cap.",
@@ -61,6 +62,17 @@ NOTES = {
         3: ["\"That stock\" was named earlier in the conversation. StreamingLLM deleted the oldest history, guesses "
             "ZM and never places the order.",
             "M5 kept the user's earlier requests and places the order for ZETA."]},
+    "multi_turn_long_context_142@b1706": {
+        2: ["The user names ZETA. The stock tool then returns a price history of about 32,000 characters, many "
+            "times this conversation's whole memory cap (1,706 tokens).",
+            "StreamingLLM keeps only the newest tokens, the end of that price history: the request naming ZETA is "
+            "deleted.",
+            "M5 deletes from the old tool output instead and keeps the user's requests.",
+            "   StreamingLLM keeps:  [tool list] ......................................... [end of the price history]",
+            "   M5 keeps:            [tool list] [requests: Zeta Corp, ZETA] [part of the price history] [newest tokens]"],
+        3: ["\"That stock\" means ZETA from the previous turn. StreamingLLM no longer has it, asks for the symbol and "
+            "places no order, so BFCL fails the task.",
+            "M5 still has the request and buys ZETA. At this cap M5 wins 11 tasks like this one and loses none."]},
 }
 
 ap = argparse.ArgumentParser()
@@ -130,8 +142,8 @@ def load(run):
             if isinstance(d, dict) and "begin_of_turn_query" in d:
                 steps = sorted((k for k in d if k.startswith("step_")), key=lambda k: int(k[5:]))
                 turns.append((d["begin_of_turn_query"], [m for k in steps for m in d[k]]))
-    return {"name": PRESS.get(press, press), "rule": RULE.get(press, ""), "cap": cap, "fail": fail, "msg": msg,
-            "turns": turns}
+    return {"name": PRESS.get(press, press), "rule": RULE.get(press, ""), "cap": cap, "mode": mode, "fail": fail,
+            "msg": msg, "turns": turns}
 
 
 def describe(msgs):
@@ -161,6 +173,7 @@ def verdict(run, t):
 
 
 L, R = load(a.left), load(a.right)
+TASK_NOTES = NOTES.get(f"{a.task}@{L['mode']}", NOTES.get(a.task, {}))
 out(color("1", f"Replay of our saved BFCL runs, task {a.task}"))
 out("Same model (Qwen3-8B), same task, same memory cap per conversation. Only the deletion rule differs.")
 for side, run in (("LEFT ", L), ("RIGHT", R)):
@@ -180,7 +193,7 @@ for t in shown:
     (cl, vl), (cr, vr) = verdict(L, t), verdict(R, t)
     for x, y in itertools.zip_longest(textwrap.wrap(vl, W), textwrap.wrap(vr, W), fillvalue=""):
         out(color(cl, x.ljust(W)) + " | " + color(cr, y))
-    for note in NOTES.get(a.task, {}).get(t, []):
+    for note in TASK_NOTES.get(t, []):
         for i, w in enumerate(textwrap.wrap(note, a.width - 2) if not note.startswith("   ") else [note]):
             out(color("36", ("> " if i == 0 else "  ") + w))
     if a.step and t != shown[-1]:
