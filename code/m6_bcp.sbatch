@@ -10,10 +10,14 @@
 
 # M6: BrowseComp-Plus with Qwen3-8B (m6_bcp_agent.py), then the Qwen3-32B judge (m6_bcp_judge.py), in one job.
 #   sbatch m6_bcp.sbatch vllm                     # full cache on vllm serve + m6_vllm_proxy.py (8 agent threads)
-#   sbatch m6_bcp.sbatch snapkv 0.5               # compressed cache on m6_kvpress_server.py (1 thread)
-#   sbatch m6_bcp.sbatch none 0                   # full cache on the kvpress server
+#   sbatch m6_bcp.sbatch none 0                   # full cache on the kvpress server (1 thread)
+#   sbatch m6_bcp.sbatch turn_aware b10240        # budget mode, as m6_bfcl.sbatch: "b" + tokens per session, the
+#                                                 # system prompt (tool definitions) shared and kept; b10240 / b2560
+#                                                 # = 4x / 16x of the 40,960 context. A plain number is a global ratio.
+#   PRESS: none | snapkv | streaming_llm | turn_aware (M5, needs m5_turn_aware.py next to the server)
 # Env: LIMIT (queries, evenly spaced over the 830, default 50), THREADS (vllm only, default 8), MAXGEN (1024),
-#      MAXCALLS (searches per query, 32). Needs setup_bcp_env.sh (~/envs/bcp, /scratch/$USER/bcp) and ~/envs/vllm.
+#      MAXCALLS (searches per query, 32), FP8=1 (server --fp8-cache, run folder press <press>_fp8).
+# Needs setup_bcp_env.sh (~/envs/bcp, /scratch/$USER/bcp), ~/envs/vllm, and ~/envs/kvpress for the kvpress server.
 # The agent stops 25 min before the time limit (judge time); resubmitting resumes the remaining queries.
 set -e -o pipefail
 cd "$SLURM_SUBMIT_DIR"
@@ -21,12 +25,15 @@ if [ -d "/scratch/$USER" ]; then export HF_HOME=/scratch/$USER/hf_cache; DATA=/s
 else export HF_HOME=$HOME/hf_cache; DATA=$HOME/bcp; fi
 PRESS=${1:-vllm}; RATIO=${2:-0}
 LIMIT=${LIMIT:-50}; MAXGEN=${MAXGEN:-1024}; MAXCALLS=${MAXCALLS:-32}; PORT=1053; VPORT=8000
+PTAG=$PRESS; FP8ARG=""
+[ "${FP8:-0}" = 1 ] && { PTAG=${PRESS}_fp8; FP8ARG="--fp8-cache"; }
 if [ $PRESS = vllm ]; then TAG=bcp__vllm_auto__n${LIMIT}; THREADS=${THREADS:-8}
-else TAG=bcp__${PRESS}__r${RATIO}__n${LIMIT}; THREADS=1; fi
+elif [[ $RATIO == b* ]]; then MODE="--budget ${RATIO#b}"; TAG=bcp__${PTAG}__${RATIO}__n${LIMIT}; THREADS=1
+else MODE="--ratio $RATIO"; TAG=bcp__${PTAG}__r${RATIO}__n${LIMIT}; THREADS=1; fi
 ROOT=$PWD/results/m6/$TAG
 mkdir -p logs $ROOT
 nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader
-echo "press=$PRESS ratio=$RATIO limit=$LIMIT threads=$THREADS maxgen=$MAXGEN maxcalls=$MAXCALLS -> $ROOT"
+echo "press=$PRESS ratio/budget=$RATIO fp8=${FP8:-0} limit=$LIMIT threads=$THREADS maxgen=$MAXGEN maxcalls=$MAXCALLS -> $ROOT"
 
 if [ $PRESS = vllm ]; then
   ( source ~/envs/vllm/bin/activate
@@ -39,7 +46,7 @@ if [ $PRESS = vllm ]; then
 else
   ( source ~/envs/kvpress/bin/activate
     exec python -u m6_kvpress_server.py --model Qwen/Qwen3-8B --served-name Qwen/Qwen3-8B --press $PRESS \
-         --ratio $RATIO --max-gen $MAXGEN --port $PORT --log $ROOT/server_requests.jsonl ) \
+         $MODE $FP8ARG --max-gen $MAXGEN --port $PORT --log $ROOT/server_requests.jsonl ) \
     > logs/m6_bcp_server_${TAG}_${SLURM_JOB_ID}.log 2>&1 &
   SERVER=$!; PROXY=$SERVER
 fi

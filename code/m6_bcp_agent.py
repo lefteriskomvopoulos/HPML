@@ -25,7 +25,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import scipy.sparse as sp
 import Stemmer
-from datasets import load_dataset
+import pyarrow.parquet as pq
 from transformers import AutoTokenizer
 
 from m6_bcp_prep import analyze
@@ -60,7 +60,10 @@ TOOLS = [{"type": "function", "function": {
 CALL = re.compile(r"<tool_call>\s*(.*?)\s*</tool_call>", re.S)
 
 tok = AutoTokenizer.from_pretrained(a.model)
-corpus = load_dataset("Tevatron/browsecomp-plus-corpus", split="train")
+# Document texts in index order (row i of the BM25 matrix = row i here), ~3.5 GB in memory
+corpus = [pq.read_table(f, columns=["text"]).column("text")
+          for f in json.load(open(os.path.join(a.data, "bm25", "corpus_files.json")))]
+offsets = np.cumsum([0] + [len(c) for c in corpus])
 W = sp.load_npz(os.path.join(a.data, "bm25", "weights.npz")).tocsr()
 vocab = pickle.load(open(os.path.join(a.data, "bm25", "vocab.pkl"), "rb"))
 docids = json.load(open(os.path.join(a.data, "bm25", "docids.json")))
@@ -80,7 +83,8 @@ def search(query):
     for i in top:
         if scores[i] <= 0:
             break
-        text = corpus[int(i)]["text"]
+        f = int(np.searchsorted(offsets, i, side="right")) - 1
+        text = corpus[f][int(i - offsets[f])].as_py()
         ids = tok.encode(text[:8 * a.snippet_tokens], add_special_tokens=False)[:a.snippet_tokens]
         hits.append({"docid": docids[i], "score": round(float(scores[i]), 4), "snippet": tok.decode(ids)})
     return hits
