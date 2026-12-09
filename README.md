@@ -223,7 +223,8 @@ StreamingLLM solved.
 
 ![Share of tasks still correct after each turn](results/run11/m6_final_n200/m6_turns.png)
 
-The won tasks are ones where the user refers back to an earlier turn ("this one", "that stock"). In task 142 at 24x
+In 10 of the 11 tasks won at 24x, StreamingLLM lost a detail from an earlier turn, such as the access token for a
+booking (8 travel tasks, where it made one up) or the stock the user had named ("that stock"). In task 142 at 24x
 the user names ZETA in turn 2, the stock tool then returns about 32,000 characters of price history, and in turn 3
 the user asks to buy "that stock". StreamingLLM keeps only the newest tokens, asks for the stock symbol and places
 no order; M5 deleted the old tool output instead and buys ZETA (the demo above).

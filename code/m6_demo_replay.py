@@ -14,7 +14,7 @@ wrong guesses red, the user's reference ("this one", "that stock") yellow. Notes
 task@cap when a cap needs its own (142 at 24x). The notes' memory pictures follow from each method's rule (what it
 deletes first); our logs do not record the deleted tokens themselves.
 
-Options: --step waits for Enter between turns (talk over it while recording); --pace S prints one line every S
+Options: --step waits for Enter after the header and between turns (talk over it while recording); --pace S prints one line every S
 seconds; --turns 0,1 shows only those turns (the summary still covers all); --width defaults to the terminal's.
 Plain Python 3.9+, standard library plus m6_turns.py (next to this file).
 """
@@ -178,6 +178,8 @@ out(color("1", f"Replay of our saved BFCL runs, task {a.task}"))
 out("Same model (Qwen3-8B), same task, same memory cap per conversation. Only the deletion rule differs.")
 for side, run in (("LEFT ", L), ("RIGHT", R)):
     out(f"{side}  {run['name']}, {run['cap']}: {run['rule']}")
+if a.step:
+    input(color("2", "[Enter] start"))
 n = max(len(L["turns"]), len(R["turns"]))
 shown = [t for t in range(n) if SHOW is None or t in SHOW]
 for t in shown:
