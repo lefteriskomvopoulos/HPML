@@ -98,7 +98,8 @@ results/
   run9/    M3 SnapKV on SCBench: tables, figure and paper comparison (scbench_comparison.md)
   run10/   M4 E4M3 capacity (job 61427); M6 at 200 tasks: full cache, SnapKV / StreamingLLM / M5 at 2x/4x/8x,
            StreamingLLM and M5 at 16x, vLLM BF16 and E4M3 (jobs 61898-61909, 62000-62001).
-           m6_budget_n50/ = the 50-task sweep; m6_budget_n200/ = the report at that point, with m5_wins_vs_streaming.txt
+           m6_budget_n50/ = tables of the 50-task sweep; m6_budget_n200/ = tables at that point, with
+           m5_wins_vs_streaming.txt (their figures are superseded by run11/m6_final_n200/)
   run11/   24x cap for StreamingLLM and M5, simulated FP8 for the full cache and M5 at 16x (jobs 63300-63303),
            E4M3 vs BF16 speed test on FlashInfer (m1_load_*_fi*, jobs 62927, 62928).
            m6_final_n200/ = the final tables and figures over all 200-task runs

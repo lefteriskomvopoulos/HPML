@@ -6,9 +6,11 @@ sessions/A100 use the FP8 pool, 2x). Every run is compared task by task with the
 the full cache solves, c = tasks only this run solves, p = exact McNemar test (two-sided binomial on b + c).
 +- is one standard error (binomial). freed = 1 - paged: the share of 16-token blocks vLLM could actually free.
 sessions/A100 = how many sessions fit in the KV pool at their peak (see sessions_per_gpu below).
-Writes m6_tables.md, m6_turns.png (turn by turn, one panel per press), m6_frontier.png (accuracy vs freed
-blocks) and m6_capacity.png (accuracy vs sessions per A100) to --out (default: the parent of the first run
-folder). The figures need matplotlib; the table does not.
+Writes m6_tables.md, m6_capacity.png (accuracy vs sessions per A100, the main figure), m6_frontier.png (accuracy
+vs freed blocks) and m6_turns.png (turn by turn, the full cache and each press at its strongest cap) to --out
+(default: the parent of the first run folder). The figures need matplotlib; the table does not.
+Final report (locally, from code/):
+    python m6_report.py ../results/run10/m6/*__n200 ../results/run11/m6/*__n200 --out ../results/run11/m6_final_n200
 """
 import argparse
 import json
@@ -152,109 +154,148 @@ except ImportError:
     raise SystemExit("matplotlib not installed: table only. uv pip install --python ~/envs/bfcl/bin/python matplotlib")
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from matplotlib.lines import Line2D
+from matplotlib.patches import Patch
+from matplotlib.ticker import PercentFormatter
 
-# Dataviz reference palette: categorical slots 1-2 per press (validated, CVD dE 24.7); within a press the
-# compression ratio is ordinal, so one hue light -> dark (blue / orange ramps, steps 300-650). Full cache = ink.
-INK, MUTED, GRID = "#0b0b0b", "#52514e", "#e4e3df"
+# One hue per press (dataviz reference palette, CVD-checked), told apart also by marker and line style. Full cache =
+# ink. Hollow marker = FP8 E4M3. Every figure keeps its legend outside the plot and labels points directly.
+INK, MUTED, GRID, BAND = "#0b0b0b", "#52514e", "#e4e3df", "#ecebe6"
 HUE = {"snapkv": "#2a78d6", "streaming_llm": "#eb6834", "turn_aware": "#1baf7a"}
-RAMP = {"snapkv": ["#86b6ef", "#5598e7", "#2a78d6", "#1c5cab", "#104281"],
-        "streaming_llm": ["#f5a47f", "#f08455", "#eb6834", "#c4501f", "#94391a"],
-        "turn_aware": ["#7fd6b4", "#4cc596", "#1baf7a", "#148a60", "#0d6646"]}
 MARK = {"snapkv": "o", "streaming_llm": "s", "turn_aware": "^"}
-plt.rcParams.update({"font.size": 9, "axes.edgecolor": MUTED, "axes.labelcolor": INK, "xtick.color": MUTED,
+LS = {"snapkv": "-.", "streaming_llm": "--", "turn_aware": "-"}
+NAME = {"snapkv": "SnapKV", "streaming_llm": "StreamingLLM", "turn_aware": "Turn-aware (M5, ours)"}
+SHORT = {"none": "Full cache", "snapkv": "SnapKV", "streaming_llm": "StreamingLLM", "turn_aware": "M5"}
+plt.rcParams.update({"font.size": 10, "axes.edgecolor": MUTED, "axes.labelcolor": INK, "xtick.color": MUTED,
                      "ytick.color": MUTED, "axes.spines.top": False, "axes.spines.right": False})
 
 presses = [p for p in ("snapkv", "streaming_llm", "turn_aware") if any(r["press"] == p for r in runs)]
-fig, axes = plt.subplots(1, len(presses), figsize=(3.6 * len(presses), 3.0), sharey=True, squeeze=False)
-for ax, press in zip(axes[0], presses):
-    if base:
-        ax.plot(range(len(base["surv"])), base["surv"], color=INK, linestyle="--", linewidth=2, label="full cache")
-    rs = [r for r in runs if r["press"] == press]
-    ramp = RAMP[press][-len(rs):] if len(rs) <= len(RAMP[press]) else RAMP[press]
-    for r, color in zip(rs, ramp):
-        ax.plot(range(len(r["surv"])), r["surv"], color=color, marker=MARK[press], markersize=5, linewidth=2,
-                markeredgecolor="white", markeredgewidth=1, label=label(r["ratio"]))
-    ax.set_title(PRESS_NAME[press], fontsize=10, color=INK)
-    ax.set_xlabel("turn")
-    ax.set_xticks(range(max_t))
-    ax.grid(axis="y", color=GRID, linewidth=0.8)
-    ax.set_axisbelow(True)
-    ax.legend(frameon=False, fontsize=8, title="compression", title_fontsize=8)
-axes[0][0].set_ylabel("tasks still correct")
-axes[0][0].set_ylim(bottom=0)
-fig.tight_layout()
-fig.savefig(os.path.join(out_dir, "m6_turns.png"), dpi=200)
+by_press = {p: sorted((r for r in runs if r["press"] == p), key=lambda r: r["ratio"]) for p in presses}
+frees = {p: max(1 - r["paged"] for r in by_press[p]) > 0.01 for p in presses}    # SnapKV frees no blocks
+fp8_runs = [r for r in runs if r["press"].endswith("_fp8")]
+se = math.sqrt(base["acc"] * (1 - base["acc"]) / base["n"]) if base else 0.0
 
-fig, ax = plt.subplots(figsize=(5.0, 3.4))
-for press in presses:
-    rs = ([base] if base else []) + [r for r in runs if r["press"] == press]
-    xs, ys = [1 - r["paged"] for r in rs], [r["acc"] for r in rs]
-    ax.plot(xs, ys, color=HUE[press], marker=MARK[press], markersize=6, linewidth=2, markeredgecolor="white",
-            markeredgewidth=1, label=PRESS_NAME[press])
-    # SnapKV's points sit on x = 0 (nothing freed): label them on the left, the others on the right
-    left = max(xs[1:], default=1) < 0.1
-    for r, x, y in zip(rs[1:], xs[1:], ys[1:]):
-        ax.annotate(label(r["ratio"]), (x, y), textcoords="offset points", xytext=(-7, -3) if left else (6, 3),
-                    ha="right" if left else "left", fontsize=7, color=MUTED)
-if base:
-    ax.plot([0], [base["acc"]], marker="o", color=INK, markersize=7, linestyle="none", markeredgecolor="white",
-            markeredgewidth=1, label="Full cache (kvpress server)", zorder=3)
-for r in runs:
-    if r["press"].startswith("vllm"):
-        ax.plot([1 - r["paged"]], [r["acc"]], marker="D", color=MUTED, markersize=6, linestyle="none",
-                markerfacecolor="none", markeredgewidth=1.5, label=r["name"], zorder=3)
-ax.set_xlabel("KV blocks a paged server can free")
-ax.set_ylabel("BFCL multi-turn accuracy")
-ax.xaxis.set_major_formatter(matplotlib.ticker.PercentFormatter(1.0))
-ax.set_xlim(-0.12, 1.0)
-ax.set_ylim(bottom=0)
-ax.grid(color=GRID, linewidth=0.8)
-ax.set_axisbelow(True)
-ax.legend(frameon=False, fontsize=8)
-fig.tight_layout()
-fig.savefig(os.path.join(out_dir, "m6_frontier.png"), dpi=200)
 
-# Accuracy vs sessions per A100: each press from the full cache (both with the system prompt shared) to its
-# strongest compression; the grey band is the full cache +- 1 SE (points inside it are not distinguishable).
-fig, ax = plt.subplots(figsize=(5.4, 3.4))
-if base:
-    se = math.sqrt(base["acc"] * (1 - base["acc"]) / base["n"])
-    ax.axhspan(base["acc"] - se, base["acc"] + se, color=GRID, linewidth=0, zorder=0, label="Full cache ± 1 SE")
-for press in presses:
-    rs = ([base] if base else []) + [r for r in runs if r["press"] == press]
-    xs, ys = [r["spg"] for r in rs], [r["acc"] for r in rs]
-    ax.plot(xs, ys, color=HUE[press], marker=MARK[press], markersize=6, linewidth=2, markeredgecolor="white",
-            markeredgewidth=1, label=PRESS_NAME[press], zorder=2)
-    left = max(xs[1:], default=0) - xs[0] < 1        # SnapKV frees no blocks: its points sit on the full cache
-    for r, x, y in zip(rs[1:], xs[1:], ys[1:]):
-        ax.annotate(label(r["ratio"]), (x, y), textcoords="offset points", xytext=(-7, -3) if left else (6, 3),
-                    ha="right" if left else "left", fontsize=7, color=MUTED)
-if base:
-    ax.plot([base["spg"]], [base["acc"]], marker="o", color=INK, markersize=7, linestyle="none",
-            markeredgecolor="white", markeredgewidth=1, label="Full cache, system prompt shared", zorder=3)
-    ax.plot([nothing_shared], [base["acc"]], marker="o", color=INK, markersize=7, linestyle="none",
-            markerfacecolor="white", markeredgewidth=1.5, label="Full cache, nothing shared", zorder=3)
-vl = [r for r in runs if r["press"].startswith("vllm")]
-for i, r in enumerate(vl):
-    ax.plot([r["spg"]], [r["acc"]], marker="D", color=MUTED, markersize=6, linestyle="none", markerfacecolor="none",
-            markeredgewidth=1.5, label="vLLM, full cache" if i == 0 else None, zorder=3)
-    ax.annotate(r["kv"], (r["spg"], r["acc"]), textcoords="offset points", xytext=(6, -9), fontsize=7, color=MUTED)
-fs = [r for r in runs if r["press"].endswith("_fp8")]     # simulated FP8 on the kvpress server: hollow, press colour
-for r in fs:
+def fp8_name(r):
     p0 = r["press"].removesuffix("_fp8")
-    ax.plot([r["spg"]], [r["acc"]], marker=MARK.get(p0, "o"), color=HUE.get(p0, INK), markersize=7, linestyle="none",
-            markerfacecolor="none", markeredgewidth=1.5, label=r["name"], zorder=3)
-    ax.annotate(label(r["ratio"]) + " + FP8", (r["spg"], r["acc"]), textcoords="offset points", xytext=(6, 3),
-                fontsize=7, color=MUTED)
-ax.set_xlabel(f"sessions per A100 40GB (KV pool {a.pool:,} tokens in BF16, 2x in FP8)")
-ax.set_ylabel("BFCL multi-turn accuracy")
-ax.yaxis.set_major_formatter(matplotlib.ticker.PercentFormatter(1.0))
-ax.set_xlim(left=0)
-ax.set_ylim(bottom=0)
-ax.grid(color=GRID, linewidth=0.8)
+    return SHORT.get(p0, p0) + ("" if r["ratio"] == 0 else " " + label(r["ratio"])) + " + FP8 (simulated)"
+
+
+def tradeoff(fname, xof, xlabel, xfmt=None, extra=False):
+    """Accuracy against xof(run). Presses that free blocks: one line each from the full cache through their caps,
+    each cap labelled once under its lowest point (and above any point 2+ points higher). Presses that free nothing
+    (SnapKV): markers only, since their points sit on the full cache. extra: the full cache with nothing shared,
+    the vLLM runs and the simulated-FP8 runs, labelled directly."""
+    fig, ax = plt.subplots(figsize=(10.0, 4.8))
+    handles, xs = [], [xof(r) for r in runs if not r["press"].startswith("vllm") or extra]
+    xmax = max(xs + ([nothing_shared] if extra else []))
+    if base:
+        ax.axhspan(base["acc"] - se, base["acc"] + se, color=BAND, linewidth=0, zorder=0)
+        handles.append(Patch(color=BAND, label="Full cache ± 1 standard error"))
+    lines = [p for p in presses if frees[p]]
+    for p in lines:
+        rs = ([base] if base else []) + by_press[p]
+        ax.plot([xof(r) for r in rs], [r["acc"] for r in rs], color=HUE[p], linestyle=LS[p], linewidth=2.2,
+                marker=MARK[p], markersize=7, markeredgecolor="white", markeredgewidth=1, zorder=2)
+        handles.append(Line2D([], [], color=HUE[p], linestyle=LS[p], linewidth=2.2, marker=MARK[p], markersize=7,
+                              markeredgecolor="white", label=NAME[p]))
+    caps = {}
+    for p in lines:
+        for r in by_press[p]:
+            caps.setdefault(r["ratio"], []).append(r)
+    for ratio, rs in caps.items():
+        lo = min(rs, key=lambda r: r["acc"])
+        ax.annotate(label(ratio), (xof(lo), lo["acc"]), textcoords="offset points", xytext=(0, -16), ha="center",
+                    fontsize=9, color=MUTED)
+        for r in rs:
+            if r["acc"] - lo["acc"] >= 0.02:
+                ax.annotate(label(ratio), (xof(r), r["acc"]), textcoords="offset points", xytext=(0, 9),
+                            ha="center", fontsize=9, color=MUTED)
+    for p in (p for p in presses if not frees[p]):
+        rs = by_press[p]
+        ax.plot([xof(r) for r in rs], [r["acc"] for r in rs], color=HUE[p], marker=MARK[p], markersize=6,
+                linestyle="none", markeredgecolor="white", markeredgewidth=0.8, zorder=4)
+        handles.append(Line2D([], [], color=HUE[p], marker=MARK[p], markersize=6, linestyle="none",
+                              label=f"{NAME[p]} {label(rs[0]['ratio'])} to {label(rs[-1]['ratio'])}: frees no blocks"))
+    if base:
+        # drawn large, so it shows as a ring around SnapKV's points, which sit on it
+        ax.plot([xof(base)], [base["acc"]], marker="o", color=INK, markersize=11, linestyle="none",
+                markeredgecolor="white", zorder=3)
+        handles.append(Line2D([], [], marker="o", color=INK, markersize=9, linestyle="none", markeredgecolor="white",
+                              label="Full cache" + (", tool list stored once" if extra else "")))
+    if extra and base:
+        ax.plot([nothing_shared], [base["acc"]], marker="o", color="#a3a19b", markeredgecolor=INK, markersize=9,
+                markeredgewidth=1.2, linestyle="none", zorder=3)
+        ax.annotate("nothing shared", (nothing_shared, base["acc"]), textcoords="offset points", xytext=(0, 10),
+                    ha="center", fontsize=9, color=MUTED)
+        handles.append(Line2D([], [], marker="o", color="#a3a19b", markeredgecolor=INK, markersize=9,
+                              markeredgewidth=1.2, linestyle="none", label="Full cache, nothing shared"))
+    if extra:
+        vl = [r for r in runs if r["press"].startswith("vllm")]
+        for r in vl:
+            ax.plot([xof(r)], [r["acc"]], marker="D", color=MUTED, markerfacecolor="white" if is_fp8(r) else MUTED,
+                    markersize=7, markeredgewidth=1.6, linestyle="none", zorder=3)
+            ax.annotate(f"vLLM {r['kv']}", (xof(r), r["acc"]), textcoords="offset points", xytext=(9, -3),
+                        fontsize=9, color=MUTED)
+        if vl:
+            handles.append(Line2D([], [], marker="D", color=MUTED, markerfacecolor="white", markersize=7,
+                                  markeredgewidth=1.6, linestyle="none", label="vLLM, full cache (hollow: FP8)"))
+        for r in fp8_runs:
+            p0 = r["press"].removesuffix("_fp8")
+            x, right = xof(r), xof(r) < 0.8 * xmax
+            ax.plot([x], [r["acc"]], marker=MARK.get(p0, "o"), color=HUE.get(p0, INK), markerfacecolor="white",
+                    markersize=8, markeredgewidth=1.8, linestyle="none", zorder=3)
+            ax.annotate(fp8_name(r), (x, r["acc"]), textcoords="offset points", xytext=(9, -3) if right else (-10, -3),
+                        ha="left" if right else "right", fontsize=9, color=MUTED)
+        if fp8_runs:
+            handles.append(Line2D([], [], marker="o", color=INK, markerfacecolor="white", markersize=8,
+                                  markeredgewidth=1.8, linestyle="none", label="Full cache + FP8 E4M3 (hollow: FP8)"))
+    ys = [r["acc"] for r in runs] + ([base["acc"] - se, base["acc"] + se] if base else [])
+    ax.set_ylim(max(0.0, min(ys) - 0.025), max(ys) + 0.015)
+    ax.set_xlim(min(0.0, min(xs)) - 0.02 * xmax, 1.08 * xmax)
+    ax.yaxis.set_major_formatter(PercentFormatter(1.0, decimals=0))
+    if xfmt:
+        ax.xaxis.set_major_formatter(xfmt)
+    ax.set_xlabel(xlabel)
+    ax.set_ylabel("BFCL accuracy (all turns correct)")
+    ax.grid(color=GRID, linewidth=0.8)
+    ax.set_axisbelow(True)
+    ax.legend(handles=handles, frameon=False, fontsize=9, loc="upper left", bbox_to_anchor=(1.01, 1.0))
+    fig.savefig(os.path.join(out_dir, fname), dpi=200, bbox_inches="tight")
+    plt.close(fig)
+
+
+# Accuracy vs sessions per A100 (the main figure) and vs the share of blocks a paged server could free
+tradeoff("m6_capacity.png", lambda r: r["spg"],
+         f"conversations per A100 40GB (KV pool {a.pool:,} tokens in BF16, 2x in FP8)", extra=True)
+tradeoff("m6_frontier.png", lambda r: 1 - r["paged"], "share of KV blocks a paged server could free",
+         xfmt=PercentFormatter(1.0, decimals=0))
+
+# Turn by turn: the full cache and each press at its strongest cap (plus the simulated-FP8 eviction runs), so
+# every line is visible; all caps are in m6_tables.md. Legend sorted by final accuracy, top to bottom.
+sel = [(base, INK, "-", "o", True, "Full cache")] if base else []
+for p in presses:
+    r = by_press[p][-1]
+    sel.append((r, HUE[p], LS[p], MARK[p], True, f"{SHORT[p]} {label(r['ratio'])}" + (" (ours)" if p == "turn_aware" else "")))
+for r in fp8_runs:
+    p0 = r["press"].removesuffix("_fp8")
+    if p0 != "none":
+        sel.append((r, HUE.get(p0, INK), ":", MARK.get(p0, "o"), False, fp8_name(r)))
+fig, ax = plt.subplots(figsize=(9.0, 4.2))
+for r, c, ls, m, filled, name in sorted(sel, key=lambda s: -s[0]["acc"]):
+    ax.plot(range(max_t), r["surv"], color=c, linestyle=ls, linewidth=2, marker=m, markersize=6,
+            markerfacecolor=c if filled else "white", markeredgecolor="white" if filled else c,
+            markeredgewidth=1 if filled else 1.6, label=f"{name}: {r['acc']:.1%}")
+ax.set_xlabel("turn")
+ax.set_ylabel("share of tasks still fully correct")
+ax.set_xticks(range(max_t))
+ax.set_ylim(0, max(r["surv"][0] for r, *_ in sel) + 0.05)
+ax.yaxis.set_major_formatter(PercentFormatter(1.0, decimals=0))
+ax.grid(axis="y", color=GRID, linewidth=0.8)
 ax.set_axisbelow(True)
-ax.legend(frameon=False, fontsize=7, loc="lower right")
-fig.tight_layout()
-fig.savefig(os.path.join(out_dir, "m6_capacity.png"), dpi=200)
+ax.legend(frameon=False, fontsize=9, loc="upper left", bbox_to_anchor=(1.01, 1.0), title="strongest cap per method",
+          title_fontsize=9)
+fig.savefig(os.path.join(out_dir, "m6_turns.png"), dpi=200, bbox_inches="tight")
+plt.close(fig)
 print("wrote", *(os.path.join(out_dir, f) for f in ("m6_tables.md", "m6_turns.png", "m6_frontier.png",
                                                     "m6_capacity.png")))
