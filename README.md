@@ -253,10 +253,16 @@ prompt was 5,783 tokens; one question ran past 40,960 tokens. This is close to t
 BM25 (3.5%, under one search per question). The harness checks out: no malformed tool calls, 49 of 50 answers in the
 required format, and every evidence document is in the index (`results/run12/m6_bcp_n50/bcp_summary.md`).
 
-So the compression runs were not done. With 1 question solved, no method can lose a measurable amount, and most
-prompts are shorter than the 10,240-token cap, so the 4x run would repeat the full cache. A useful test needs thinking
-on and a dense retriever (IntentKV reports 15% for Qwen3-8B that way), plus more than 50 queries; we leave it to
-future work.
+**Why it could not test compression, so the compression runs were not done.** Qwen3-8B with thinking off barely uses
+the search tool: it searches once or twice and then answers with a guess, so it solves 1 of 50 questions and its
+prompts average 5.8K tokens. That breaks both things a compression test needs:
+
+- **Too few correct answers.** With only 1 question solved, no method can lose a measurable amount.
+- **Prompts too short.** At 5.8K tokens most prompts fit under the 10,240-token cap, so the 4x run would just repeat
+  the full cache.
+
+A useful test needs thinking on and a dense retriever (IntentKV reports 15% for Qwen3-8B that way), plus more than 50
+queries; we leave it to future work.
 
 ### Earlier milestones
 
