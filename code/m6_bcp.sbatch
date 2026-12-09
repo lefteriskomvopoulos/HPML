@@ -50,7 +50,7 @@ else
     > logs/m6_bcp_server_${TAG}_${SLURM_JOB_ID}.log 2>&1 &
   SERVER=$!; PROXY=$SERVER
 fi
-trap "kill $SERVER $PROXY 2>/dev/null" EXIT
+trap "kill $SERVER $PROXY 2>/dev/null || true" EXIT   # || true: under set -e a failed kill (already stopped for the judge) made the job FAILED
 until curl -sf localhost:$PORT/health > /dev/null; do
   kill -0 $SERVER 2>/dev/null || { echo "server died"; tail -40 logs/m6_bcp_server_${TAG}_${SLURM_JOB_ID}.log; exit 1; }
   sleep 5
