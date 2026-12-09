@@ -39,7 +39,7 @@ Full plan: `KV Cache Management for Long-Context LLM Agents.pdf`. Midpoint repor
 | M4 | FP8 E4M3 on the A100 through FlashInfer: capacity, speed, BFCL accuracy | Done; calibrated scales not done (vLLM 0.11 crashes with `--calculate-kv-scales`) | `run10/`, `run11/` |
 | M5 | Our turn-aware block eviction (`code/m5_turn_aware.py`) | Done | used in M6 |
 | M6 | Compression sweep on BFCL long-context, 200 tasks: SnapKV, StreamingLLM and M5 at 2x to 24x caps per conversation; FP8 + M5 (simulated) | Done | `run10/`, `run11/` |
-| M6b | BrowseComp-Plus with the same methods | [Shreyansh: status] Harness built (`setup_bcp_env.sh`, `m6_bcp_*`) | |
+| M6b | BrowseComp-Plus with the same methods | Feasibility run only (50 queries, full cache): 1 of 50 solved, 1.8 searches per question, so the compression runs were not done | `run12/` |
 | Demo | Side-by-side replay of a logged task, StreamingLLM vs M5 (`code/m6_demo_replay.py`) | Done | reads `run11/` |
 
 Changes from the proposal:
@@ -150,7 +150,7 @@ for KV in auto fp8; do VENV=/scratch/$USER/envs/vllm_fi VLLM_ATTENTION_BACKEND=F
 ~/envs/bfcl/bin/python m6_turns.py results/m6/*/                              # quick turn-by-turn check
 python m6_report.py results/m6/*__n200 --out results/m6_final_n200             # tables + figures (needs matplotlib)
 
-# M6b BrowseComp-Plus: setup once as a 64 GB job, then the full-cache check, then the budget runs
+# M6b BrowseComp-Plus: setup once as a 64 GB job, then the full-cache check (run), then the budget runs (not run, see 5)
 sbatch --gres=gpu:1 --mem=64GB --time=01:30:00 --output=logs/setup_bcp_%j.txt --wrap "bash setup_bcp_env.sh"
 LIMIT=50 sbatch m6_bcp.sbatch vllm                          # 50 of the 830 queries on vLLM + Qwen3-32B judge
 LIMIT=50 sbatch --time=04:00:00 m6_bcp.sbatch none 0        # full cache on the kvpress server
@@ -244,6 +244,20 @@ Speed: vLLM with FlashInfer for both cache types, 30K-token prompts, 256 output 
 | BFCL long-context, our server (FP8 simulated) | 33 / 200 | 34 / 200 (p = 1) |
 | BFCL base, vLLM (FP8 = E5M2, M2) | 99 / 200 | 94 / 200 (p ≈ 0.55) |
 
+### BrowseComp-Plus (M6b): feasibility run only
+
+50 of the 830 queries on vLLM with the full cache: Qwen3-8B (thinking off, greedy) searching our BM25 index of the
+100,195 documents (top 5 hits of 512 tokens each, up to 32 searches), graded by Qwen3-32B-AWQ. It solved 1 of 50
+(2%). It searched 1.8 times per question on average (no search for 10 questions, one search for 29), and the mean
+prompt was 5,783 tokens; one question ran past 40,960 tokens. This is close to the benchmark paper's Qwen3-32B with
+BM25 (3.5%, under one search per question). The harness checks out: no malformed tool calls, 49 of 50 answers in the
+required format, and every evidence document is in the index (`results/run12/m6_bcp_n50/bcp_summary.md`).
+
+So the compression runs were not done. With 1 question solved, no method can lose a measurable amount, and most
+prompts are shorter than the 10,240-token cap, so the 4x run would repeat the full cache. A useful test needs thinking
+on and a dense retriever (IntentKV reports 15% for Qwen3-8B that way), plus more than 50 queries; we leave it to
+future work.
+
 ### Earlier milestones
 
 **M1 and M2** (vLLM 0.11.0 on Triton for both cache types, so the cache format is the only difference): the weights
@@ -290,4 +304,5 @@ level. This reproduces SCBench's finding qualitatively (`results/run9/scbench_co
 
 **Limitations.** One model and one benchmark, with a low 16.5% baseline; eviction capacity is computed from logs,
 not measured in one engine; FP8 + M5 accuracy is simulated; calibrated FP8 scales were not run (vLLM 0.11 crashes
-with `--calculate-kv-scales`); each configuration ran once. [BrowseComp-Plus: add the result, or say it was not run.]
+with `--calculate-kv-scales`); each configuration ran once. BrowseComp-Plus ran only as a full-cache feasibility check (1 of 50 solved, 1.8
+searches per question): in this setup it is too hard and its prompts too short to test compression.
