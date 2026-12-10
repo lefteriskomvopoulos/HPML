@@ -18,7 +18,7 @@ We tested two levers:
   **M5**, a turn-aware rule that deletes whole 16-token blocks, oldest tool output first, and keeps the user's
   requests.
 
-All accuracy numbers come from BFCL v4 multi-turn (200 long-context agent tasks, every turn checked) with Qwen3-8B,
+The main accuracy numbers come from BFCL v4 multi-turn (200 long-context agent tasks, every turn checked) with Qwen3-8B,
 thinking off and greedy decoding. Capacity is reported as conversations (sessions) per A100.
 
 **Headline.** Storing the shared tool list once takes the full cache from 11 to 20 conversations per A100 at 16.5%
@@ -103,6 +103,7 @@ results/
   run11/   24x cap for StreamingLLM and M5, simulated FP8 for the full cache and M5 at 16x (jobs 63300-63303),
            E4M3 vs BF16 speed test on FlashInfer (m1_load_*_fi*, jobs 62927, 62928).
            m6_final_n200/ = the final tables and figures over all 200-task runs
+  run12/   M6b BrowseComp-Plus feasibility run, full cache, 50 questions (job 67175): m6_bcp_n50/bcp_summary.md
 ```
 
 Each BFCL run folder is named `<category>__<press>__<cap>__n<tasks>` (cap `b1706` = 1,706 tokens per conversation,
