@@ -16,10 +16,23 @@
   <img src="https://img.shields.io/badge/benchmark-BFCL%20v4-f47230" alt="BFCL v4">
 </p>
 
-On one A100 40GB, Qwen3-8B's KV cache holds about 137K tokens, so only **11 long agent conversations** fit at once.
-We test two ways to fit more: storing the cache in **FP8**, and **deleting old history** under a memory cap per
-conversation with SnapKV, StreamingLLM and **M5**, our rule that deletes whole 16-token blocks, removes old tool
-outputs first and never deletes the user's requests. Results are on 200 BFCL long-context tasks, every turn checked.
+## Problem statement
+
+An LLM agent that uses tools keeps its whole conversation in GPU memory, in the KV cache: its instructions, the tool
+definitions, and every request, tool call, tool output and reply. For Qwen3-8B each token costs 144 KiB, and agent
+conversations get long because one tool output can be tens of thousands of tokens: in BFCL's long-context tasks a
+conversation peaks at 11.7K tokens on average and up to 40.7K. On one A100 40GB the cache pool holds about 137K
+tokens, so only about **11 such conversations fit at once**. Memory, not compute, limits how many agents a GPU can
+serve.
+
+**Our question:** how small can each conversation's KV cache get before the agent starts failing, and how many more
+conversations then fit on one A100? We answer it under the rules of a real paged server: memory is freed in 16-token
+blocks, the tool list shared by all conversations is stored once, and a task counts as solved only if every turn is
+correct.
+
+**Our approach:** store the cache in **FP8**, and **delete old history** under a memory cap per conversation, comparing
+SnapKV, StreamingLLM and **M5**, our rule that deletes whole 16-token blocks, removes old tool outputs first and never
+deletes the user's requests. Results are on 200 BFCL long-context tasks with Qwen3-8B, every turn checked.
 
 <p align="center">
   <img src="assets/fig_capacity.png" width="70%" alt="Accuracy against conversations per A100">
@@ -39,13 +52,14 @@ and loses none (McNemar p ≈ 0.001).
 
 ## Contents
 
-1. [Method](#method)
-2. [Results](#results)
-3. [Observations](#observations)
-4. [Milestones](#milestones)
-5. [Repository](#repository)
-6. [Reproduce](#reproduce)
-7. [Limitations](#limitations)
+1. [Problem statement](#problem-statement)
+2. [Method](#method)
+3. [Results](#results)
+4. [Observations](#observations)
+5. [Milestones](#milestones)
+6. [Repository](#repository)
+7. [Reproduce](#reproduce)
+8. [Limitations](#limitations)
 
 ## Method
 
